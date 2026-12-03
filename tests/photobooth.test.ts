@@ -34,6 +34,13 @@ import {
   exportStrip,
   type ShareProvider,
 } from "../src/lib/photobooth/export-service";
+import {
+  createEmptyPhotoBuffer,
+  getPhotosForTemplate,
+  setPhotoInBuffer,
+  swapPhotosInBuffer,
+  togglePhotoFlipInBuffer,
+} from "../src/lib/photobooth/session-buffer";
 import { stopMediaStream } from "../src/hooks/useCamera";
 
 test("computeCoverCrop handles landscape webcam into 4:3 strip slot without stretching", () => {
@@ -147,7 +154,7 @@ test("captureVideoFrame preserves mirror consistency between preview and capture
   }
 });
 
-test("templates define valid strip-3, strip-4, and grid-2x2 layouts plus dynamic registration", () => {
+test("templates define valid strip-3, strip-4, grid-2x2, and polaroid layouts plus dynamic registration", () => {
   const strip3 = getTemplate("strip-3");
   assert.deepEqual(strip3.dimensions, { width: 1200, height: 2800 });
   assert.equal(strip3.slots.length, 3);
@@ -160,7 +167,20 @@ test("templates define valid strip-3, strip-4, and grid-2x2 layouts plus dynamic
   assert.deepEqual(grid.dimensions, { width: 1800, height: 2400 });
   assert.equal(grid.slots.length, 4);
 
-  for (const tpl of [strip3, strip4, grid]) {
+  const polaroid = getTemplate("polaroid");
+  assert.deepEqual(polaroid.dimensions, { width: 1200, height: 1500 });
+  assert.equal(polaroid.slotCount, 1);
+  assert.equal(polaroid.slots.length, 1);
+  assert.deepEqual(polaroid.slots[0], {
+    index: 0,
+    x: 80,
+    y: 80,
+    width: 1040,
+    height: 1040,
+    radius: 6,
+  });
+
+  for (const tpl of [strip3, strip4, grid, polaroid]) {
     for (const slot of tpl.slots) {
       assert.ok(slot.x >= 0 && slot.y >= 0);
       assert.ok(slot.x + slot.width <= tpl.dimensions.width);
@@ -234,6 +254,7 @@ test("templates use BIDIKIN default caption across layouts", () => {
   assert.equal(getTemplate("strip-3").defaultCaption, "BIDIKIN");
   assert.equal(getTemplate("strip-4").defaultCaption, "BIDIKIN");
   assert.equal(getTemplate("grid-2x2").defaultCaption, "BIDIKIN");
+  assert.equal(getTemplate("polaroid").defaultCaption, "BIDIKIN");
 });
 
 test("filter presets apply deterministic pixel transforms", () => {
@@ -317,8 +338,9 @@ test("renderPhotostrip renders graphic designs, honors hideTypography, and gener
     const strip3 = getTemplate("strip-3");
     const strip4 = getTemplate("strip-4");
     const grid2x2 = getTemplate("grid-2x2");
+    const polaroid = getTemplate("polaroid");
 
-    for (const tpl of [strip3, strip4, grid2x2]) {
+    for (const tpl of [strip3, strip4, grid2x2, polaroid]) {
       for (const theme of GRAPHIC_THEME_LIST) {
         textCalls.length = 0;
         const target = makeMockCanvas();
@@ -336,7 +358,10 @@ test("renderPhotostrip renders graphic designs, honors hideTypography, and gener
         assert.equal(target.height, tpl.dimensions.height);
         assert.ok(textCalls.includes("TOKYO NIGHT"));
         if (theme.id === "thermal-receipt") {
-          const expectedItem = `ITEM: ${String(tpl.slotCount).padStart(2, "0")} FRAMES`;
+          const expectedItem =
+            tpl.slotCount === 1
+              ? "ITEM: 01 FRAME"
+              : `ITEM: ${String(tpl.slotCount).padStart(2, "0")} FRAMES`;
           assert.ok(
             textCalls.some((t) => t.includes(expectedItem)),
             `Expected thermal item text ${expectedItem}`
@@ -390,8 +415,16 @@ test("export service builds bidikin filenames, supports ShareProvider extension,
     "bidikin-postcard-20261203-0249.png"
   );
   assert.equal(
+    buildDefaultFilename("polaroid", sampleDate),
+    "bidikin-polaroid-20261203-0249.png"
+  );
+  assert.equal(
     buildAnimatedGifFilename("strip-4", sampleDate),
     "bidikin-strip-20261203-0249.gif"
+  );
+  assert.equal(
+    buildAnimatedGifFilename("polaroid", sampleDate),
+    "bidikin-polaroid-20261203-0249.gif"
   );
   assert.equal(
     buildSlotGuideFilename("strip-3"),
@@ -400,6 +433,10 @@ test("export service builds bidikin filenames, supports ShareProvider extension,
   assert.equal(
     buildSlotGuideFilename("strip-4"),
     "bidikin-strip-slot-guide.png"
+  );
+  assert.equal(
+    buildSlotGuideFilename("polaroid"),
+    "bidikin-polaroid-slot-guide.png"
   );
 
   const stubProvider = createNotConfiguredShareProvider();
@@ -469,34 +506,183 @@ test("stopMediaStream safely stops all tracks on cleanup even if one throws", ()
   assert.equal(stoppedB, 1);
 });
 
-test("encodeAnimatedGif produces valid GIF89a header, Netscape loop block, and trailer", () => {
+test("encodeAnimatedGif samples all frames including middle frames for palette accuracy", () => {
   assert.throws(() => encodeAnimatedGif([]), /At least one frame/);
 
   const w = 16;
   const h = 16;
-  const frameA = new Uint8ClampedArray(w * h * 4);
-  const frameB = new Uint8ClampedArray(w * h * 4);
-  for (let i = 0; i < w * h * 4; i += 4) {
-    frameA[i] = 247;
-    frameA[i + 1] = 246;
-    frameA[i + 2] = 242;
-    frameA[i + 3] = 255;
+  const fillSolid = (r: number, g: number, b: number) => {
+    const arr = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < w * h * 4; i += 4) {
+      arr[i] = r;
+      arr[i + 1] = g;
+      arr[i + 2] = b;
+      arr[i + 3] = 255;
+    }
+    return arr;
+  };
 
-    frameB[i] = 217;
-    frameB[i + 1] = 72;
-    frameB[i + 2] = 38;
-    frameB[i + 3] = 255;
-  }
-
+  // Frame 0 = vivid red, Frame 1 (middle!) = vivid green, Frame 2 = vivid blue
   const bytes = encodeAnimatedGif([
-    { width: w, height: h, rgba: frameA, delayCs: 50 },
-    { width: w, height: h, rgba: frameB, delayCs: 120 },
+    { width: w, height: h, rgba: fillSolid(235, 30, 30), delayCs: 50 },
+    { width: w, height: h, rgba: fillSolid(30, 220, 60), delayCs: 50 },
+    { width: w, height: h, rgba: fillSolid(30, 60, 235), delayCs: 120 },
   ]);
 
   const header = String.fromCharCode(...bytes.slice(0, 6));
   assert.equal(header, "GIF89a");
   assert.equal(bytes[bytes.length - 1], 0x3b);
   assert.ok(Buffer.from(bytes).includes("NETSCAPE2.0"));
+
+  // Global Color Table starts at byte 13 (256 * 3 bytes)
+  const paletteEntries: Array<[number, number, number]> = [];
+  for (let i = 0; i < 256; i++) {
+    const offset = 13 + i * 3;
+    paletteEntries.push([bytes[offset], bytes[offset + 1], bytes[offset + 2]]);
+  }
+
+  const hasCloseColor = (tr: number, tg: number, tb: number) =>
+    paletteEntries.some(
+      ([r, g, b]) =>
+        Math.abs(r - tr) <= 12 &&
+        Math.abs(g - tg) <= 12 &&
+        Math.abs(b - tb) <= 12
+    );
+
+  assert.ok(hasCloseColor(235, 30, 30), "Expected red from frame 0 in palette");
+  assert.ok(hasCloseColor(30, 220, 60), "Expected green from middle frame 1 in palette");
+  assert.ok(hasCloseColor(30, 60, 235), "Expected blue from frame 2 in palette");
+});
+
+test("photo buffer preserves all 4 slots across layout switches (4 -> 3 -> 1 -> 4)", () => {
+  const makeStubPhoto = (idx: number) => ({
+    slotIndex: idx,
+    source: { width: 800, height: 600 } as HTMLCanvasElement,
+    thumbnailUrl: `data:image/jpeg;base64,slot${idx}`,
+    width: 800,
+    height: 600,
+    mirrored: true,
+    flipped: false,
+    capturedAt: 1000 + idx,
+  });
+
+  let buffer = createEmptyPhotoBuffer();
+  for (let i = 0; i < 4; i++) {
+    buffer = setPhotoInBuffer(buffer, i, makeStubPhoto(i));
+  }
+
+  // Switch 4 -> 3 -> 1 -> 4
+  const strip3Visible = getPhotosForTemplate(buffer, getTemplate("strip-3"));
+  assert.equal(strip3Visible.length, 3);
+  assert.equal(buffer[3]?.thumbnailUrl, "data:image/jpeg;base64,slot3");
+
+  const polaroidVisible = getPhotosForTemplate(buffer, getTemplate("polaroid"));
+  assert.equal(polaroidVisible.length, 1);
+  assert.equal(buffer[1]?.thumbnailUrl, "data:image/jpeg;base64,slot1");
+  assert.equal(buffer[2]?.thumbnailUrl, "data:image/jpeg;base64,slot2");
+  assert.equal(buffer[3]?.thumbnailUrl, "data:image/jpeg;base64,slot3");
+
+  const strip4Restored = getPhotosForTemplate(buffer, getTemplate("strip-4"));
+  assert.equal(strip4Restored.length, 4);
+  assert.equal(strip4Restored[3]?.thumbnailUrl, "data:image/jpeg;base64,slot3");
+
+  // Swap and per-slot flip remain isolated
+  buffer = togglePhotoFlipInBuffer(buffer, 1);
+  assert.equal(buffer[1]?.flipped, true);
+  assert.equal(buffer[0]?.flipped, false);
+
+  buffer = swapPhotosInBuffer(buffer, 0, 2);
+  assert.equal(buffer[0]?.thumbnailUrl, "data:image/jpeg;base64,slot2");
+  assert.equal(buffer[2]?.thumbnailUrl, "data:image/jpeg;base64,slot0");
+});
+
+test("renderPhotostrip applies per-slot horizontal flip transform when photo.flipped is true", () => {
+  const origDocument = globalThis.document;
+  const scaleCallsByScratch: string[][] = [];
+
+  const makeCtx = (ops: string[]) => ({
+    fillStyle: "",
+    strokeStyle: "",
+    lineWidth: 1,
+    font: "",
+    textAlign: "left",
+    textBaseline: "alphabetic",
+    globalAlpha: 1,
+    imageSmoothingEnabled: true,
+    imageSmoothingQuality: "high",
+    save: () => ops.push("save"),
+    restore: () => ops.push("restore"),
+    translate: (x: number, y: number) => ops.push(`translate(${x},${y})`),
+    scale: (x: number, y: number) => ops.push(`scale(${x},${y})`),
+    beginPath: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    quadraticCurveTo: () => {},
+    closePath: () => {},
+    fillRect: () => {},
+    strokeRect: () => {},
+    clearRect: () => {},
+    fill: () => {},
+    stroke: () => {},
+    clip: () => {},
+    setLineDash: () => {},
+    drawImage: () => ops.push("drawImage"),
+    createPattern: () => null,
+    createImageData: (w: number, h: number) => ({
+      width: w,
+      height: h,
+      data: new Uint8ClampedArray(w * h * 4),
+    }),
+    putImageData: () => {},
+    fillText: () => {},
+  });
+
+  const makeMockCanvas = (track = false) => {
+    const ops: string[] = [];
+    if (track) scaleCallsByScratch.push(ops);
+    return {
+      width: 0,
+      height: 0,
+      getContext: () => makeCtx(ops),
+    } as unknown as HTMLCanvasElement;
+  };
+
+  globalThis.document = {
+    createElement: () => makeMockCanvas(true),
+  } as unknown as Document;
+
+  try {
+    const target = makeMockCanvas(false);
+    const stubSource = { width: 1200, height: 900 } as unknown as HTMLCanvasElement;
+
+    renderPhotostrip(target, {
+      template: getTemplate("polaroid"),
+      photos: [
+        {
+          slotIndex: 0,
+          source: stubSource,
+          thumbnailUrl: "data:stub",
+          width: 1200,
+          height: 900,
+          mirrored: true,
+          flipped: true,
+          capturedAt: 1,
+        },
+      ],
+      frameTheme: "classic-white",
+      filter: "original",
+      filmGrain: false,
+      caption: "BIDIKIN",
+      timestamp: new Date(2026, 11, 3, 15, 0),
+    });
+
+    assert.ok(
+      scaleCallsByScratch.some((ops) => ops.includes("scale(-1,1)")),
+      "Expected scratch canvas context to apply horizontal scale(-1,1) for flipped slot"
+    );
+  } finally {
+    globalThis.document = origDocument;
+  }
 });
 
 test("loadPhotoFromFile rejects non-image uploads cleanly", async () => {

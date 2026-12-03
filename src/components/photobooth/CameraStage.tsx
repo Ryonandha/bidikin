@@ -2,25 +2,24 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ArrowLeft,
+  ArrowRight,
   Camera,
   CameraOff,
-  ChevronLeft,
-  ChevronRight,
   FlipHorizontal2,
-  Grid3x3,
   ImagePlus,
   Loader2,
   RefreshCw,
   RotateCcw,
+  Settings,
   ShieldAlert,
   Square,
   SwitchCamera,
   Upload,
-  Volume2,
-  VolumeX,
 } from "lucide-react";
 import { useCamera } from "@/hooks/useCamera";
 import {
+  captureCandidDataUrl,
   captureVideoFrame,
   FILTER_PRESET_LIST,
   getFilterPreset,
@@ -28,72 +27,99 @@ import {
   playCountdownTick,
   playShutterClick,
   unlockAudio,
+  type CameraSettings,
+  type CandidPhoto,
   type CapturedPhoto,
   type FilterId,
   type PhotoboothTemplate,
+  type TemplateId,
 } from "@/lib/photobooth";
 
 export interface CameraStageProps {
+  templates: PhotoboothTemplate[];
   template: PhotoboothTemplate;
+  onTemplateChange: (templateId: TemplateId) => void;
   filterId: FilterId;
   onFilterChange: (filterId: FilterId) => void;
   photos: Array<CapturedPhoto | null>;
+  settings: CameraSettings;
+  onUpdateSettings: (patch: Partial<CameraSettings>) => void;
+  onOpenSettings: () => void;
+  onBackHome: () => void;
+  onGoToStudio: () => void;
   onPhotoCaptured: (slotIndex: number, photo: CapturedPhoto) => void;
-  onSwapPhotos?: (indexA: number, indexB: number) => void;
+  onCandidCaptured: (candid: CandidPhoto) => void;
   onResetSession: () => void;
   onCapturingChange?: (isCapturing: boolean) => void;
+  retakeTargetSlot?: number | null;
+  onClearRetakeTarget?: () => void;
 }
 
 type CapturePhase = "idle" | "counting" | "flashing";
 
 export function CameraStage({
+  templates,
   template,
+  onTemplateChange,
   filterId,
   onFilterChange,
   photos,
+  settings,
+  onUpdateSettings,
+  onOpenSettings,
+  onBackHome,
+  onGoToStudio,
   onPhotoCaptured,
-  onSwapPhotos,
+  onCandidCaptured,
   onResetSession,
   onCapturingChange,
+  retakeTargetSlot = null,
+  onClearRetakeTarget,
 }: CameraStageProps) {
   const {
     videoRef,
     status,
     error,
     facingMode,
-    isMirrored,
     streamDimensions,
     startCamera,
     toggleFacingMode,
-    toggleMirror,
-  } = useCamera({ initialFacingMode: "user", autoStart: true });
+  } = useCamera({
+    initialFacingMode: settings.defaultFacingMode,
+    autoStart: true,
+  });
 
-  const [timerSeconds, setTimerSeconds] = useState<3 | 5>(3);
-  const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
-  const [showGrid, setShowGrid] = useState<boolean>(false);
   const [capturePhase, setCapturePhase] = useState<CapturePhase>("idle");
   const [countdownValue, setCountdownValue] = useState<number | null>(null);
   const [activeSlotIndex, setActiveSlotIndex] = useState<number | null>(null);
   const [isRetakeMode, setIsRetakeMode] = useState<boolean>(false);
   const [flashKey, setFlashKey] = useState<number>(0);
+  const [virtualFlashActive, setVirtualFlashActive] = useState<boolean>(false);
   const [captureError, setCaptureError] = useState<string | null>(null);
   const [isUploading, setIsUploading] = useState<boolean>(false);
 
   const mountedRef = useRef(true);
   const sequenceRunIdRef = useRef(0);
   const activeTimeoutRef = useRef<number | null>(null);
-  const isMirroredRef = useRef(isMirrored);
-  const soundEnabledRef = useRef(soundEnabled);
+  const settingsRef = useRef(settings);
+  const prevDefaultFacingRef = useRef(settings.defaultFacingMode);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const targetUploadSlotRef = useRef<number | null>(null);
 
   useEffect(() => {
-    isMirroredRef.current = isMirrored;
-  }, [isMirrored]);
+    settingsRef.current = settings;
+  }, [settings]);
 
+  // Switch camera lens cleanly when defaultFacingMode changes inside SettingsDrawer
   useEffect(() => {
-    soundEnabledRef.current = soundEnabled;
-  }, [soundEnabled]);
+    if (prevDefaultFacingRef.current === settings.defaultFacingMode) return;
+    prevDefaultFacingRef.current = settings.defaultFacingMode;
+    queueMicrotask(() => {
+      if (mountedRef.current) {
+        void startCamera(settings.defaultFacingMode);
+      }
+    });
+  }, [settings.defaultFacingMode, startCamera]);
 
   const clearPendingWait = useCallback(() => {
     if (activeTimeoutRef.current !== null) {
@@ -110,6 +136,7 @@ export function CameraStage({
       setCountdownValue(null);
       setActiveSlotIndex(null);
       setIsRetakeMode(false);
+      setVirtualFlashActive(false);
     }
   }, [clearPendingWait]);
 
@@ -134,8 +161,33 @@ export function CameraStage({
     [clearPendingWait]
   );
 
+  const tryCaptureCandid = useCallback(
+    (slotIdx: number, mirrored: boolean) => {
+      const video = videoRef.current;
+      if (!video || !video.videoWidth || !video.videoHeight) return;
+
+      const shot = captureCandidDataUrl(video, { mirrored });
+      if (!shot) return;
+
+      onCandidCaptured({
+        id: `candid-${slotIdx}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        slotIndex: slotIdx,
+        dataUrl: shot.dataUrl,
+        width: shot.width,
+        height: shot.height,
+        mirrored,
+        capturedAt: Date.now(),
+      });
+    },
+    [onCandidCaptured, videoRef]
+  );
+
   const runCaptureSequence = useCallback(
-    async (slotIndices: number[], retakingSingle: boolean) => {
+    async (
+      slotIndices: number[],
+      retakingSingle: boolean,
+      initialPhotoState: Array<CapturedPhoto | null>
+    ) => {
       if (status !== "ready" || slotIndices.length === 0) return;
 
       unlockAudio();
@@ -146,6 +198,9 @@ export function CameraStage({
       setCaptureError(null);
       setIsRetakeMode(retakingSingle);
 
+      const trackedFilled = initialPhotoState.map(Boolean);
+      let completedAllCleanly = false;
+
       try {
         for (let i = 0; i < slotIndices.length; i++) {
           const slotIdx = slotIndices[i];
@@ -154,13 +209,23 @@ export function CameraStage({
           setActiveSlotIndex(slotIdx);
           setCapturePhase("counting");
 
-          for (let sec: number = timerSeconds; sec >= 1; sec--) {
+          const countdownDuration = settingsRef.current.countdownSeconds;
+          for (let sec: number = countdownDuration; sec >= 1; sec--) {
             if (isCancelled()) return;
             setCountdownValue(sec);
-            if (soundEnabledRef.current) {
+            if (settingsRef.current.soundEnabled) {
               playCountdownTick(sec === 1);
             }
-            await waitMs(1000);
+
+            // Capture 2 silent candid snapshots at ~1.8s (sec=2) and ~0.8s (sec=1)
+            if (sec === 2 || sec === 1) {
+              await waitMs(200);
+              if (isCancelled()) return;
+              tryCaptureCandid(slotIdx, settingsRef.current.mirrorSelfie);
+              await waitMs(800);
+            } else {
+              await waitMs(1000);
+            }
           }
 
           if (isCancelled()) return;
@@ -168,32 +233,52 @@ export function CameraStage({
           const video = videoRef.current;
           if (!video || !video.videoWidth || !video.videoHeight) {
             throw new Error(
-              "Camera video stream is not active. Retry camera access or upload photos."
+              "Aliran video kamera tidak aktif. Coba ulang kamera atau upload foto."
             );
+          }
+
+          if (settingsRef.current.virtualFlash) {
+            setCountdownValue(null);
+            setVirtualFlashActive(true);
+            await waitMs(150);
+            if (isCancelled()) return;
           }
 
           const photo = captureVideoFrame(video, {
             slotIndex: slotIdx,
-            mirrored: isMirroredRef.current,
+            mirrored: settingsRef.current.mirrorSelfie,
           });
 
           setCountdownValue(null);
           setCapturePhase("flashing");
           setFlashKey((prev) => prev + 1);
 
-          if (soundEnabledRef.current) {
+          if (settingsRef.current.soundEnabled) {
             playShutterClick();
           }
 
           onPhotoCaptured(slotIdx, photo);
+          trackedFilled[slotIdx] = true;
+
+          if (settingsRef.current.virtualFlash) {
+            await waitMs(180);
+            if (isCancelled()) return;
+            setVirtualFlashActive(false);
+          }
 
           const isLast = i === slotIndices.length - 1;
-          await waitMs(isLast ? 420 : 700);
+          await waitMs(isLast ? 380 : 680);
+        }
+
+        if (!isCancelled()) {
+          completedAllCleanly = trackedFilled
+            .slice(0, template.slotCount)
+            .every(Boolean);
         }
       } catch (err) {
         if (!isCancelled()) {
           setCaptureError(
-            err instanceof Error ? err.message : "Failed to capture frame."
+            err instanceof Error ? err.message : "Gagal mengambil gambar."
           );
         }
       } finally {
@@ -202,13 +287,30 @@ export function CameraStage({
           setCountdownValue(null);
           setActiveSlotIndex(null);
           setIsRetakeMode(false);
+          setVirtualFlashActive(false);
+          if (retakingSingle) {
+            onClearRetakeTarget?.();
+          }
+          if (completedAllCleanly || retakingSingle) {
+            onGoToStudio();
+          }
         }
       }
     },
-    [onPhotoCaptured, status, timerSeconds, videoRef, waitMs]
+    [
+      onClearRetakeTarget,
+      onGoToStudio,
+      onPhotoCaptured,
+      status,
+      template.slotCount,
+      tryCaptureCandid,
+      videoRef,
+      waitMs,
+    ]
   );
 
-  const capturedCount = photos.filter(Boolean).length;
+  const visiblePhotos = photos.slice(0, template.slotCount);
+  const capturedCount = visiblePhotos.filter(Boolean).length;
   const isSessionComplete = capturedCount >= template.slotCount;
   const isCapturing = capturePhase !== "idle";
   const activeFilter = getFilterPreset(filterId);
@@ -224,39 +326,59 @@ export function CameraStage({
     }
     if (status !== "ready") return;
 
+    if (
+      retakeTargetSlot !== null &&
+      retakeTargetSlot >= 0 &&
+      retakeTargetSlot < template.slotCount
+    ) {
+      void runCaptureSequence([retakeTargetSlot], true, visiblePhotos);
+      return;
+    }
+
     if (isSessionComplete) {
       onResetSession();
       const allSlots = Array.from(
         { length: template.slotCount },
         (_, idx) => idx
       );
-      void runCaptureSequence(allSlots, false);
+      const emptyState = Array.from(
+        { length: template.slotCount },
+        () => null
+      );
+      void runCaptureSequence(allSlots, false, emptyState);
       return;
     }
 
     const remainingSlots: number[] = [];
     for (let i = 0; i < template.slotCount; i++) {
-      if (!photos[i]) remainingSlots.push(i);
+      if (!visiblePhotos[i]) remainingSlots.push(i);
     }
-    void runCaptureSequence(remainingSlots, false);
+    void runCaptureSequence(remainingSlots, false, visiblePhotos);
   }, [
     cancelSequence,
     isCapturing,
     isSessionComplete,
     onResetSession,
-    photos,
+    retakeTargetSlot,
     runCaptureSequence,
     status,
     template.slotCount,
+    visiblePhotos,
   ]);
 
   const handleRetakeSlot = useCallback(
     (slotIndex: number) => {
       if (isCapturing || status !== "ready") return;
-      void runCaptureSequence([slotIndex], true);
+      void runCaptureSequence([slotIndex], true, visiblePhotos);
     },
-    [isCapturing, runCaptureSequence, status]
+    [isCapturing, runCaptureSequence, status, visiblePhotos]
   );
+
+  const handleFlipCamera = useCallback(async () => {
+    const nextMirror = facingMode === "user" ? false : true;
+    onUpdateSettings({ mirrorSelfie: nextMirror });
+    await toggleFacingMode();
+  }, [facingMode, onUpdateSettings, toggleFacingMode]);
 
   const triggerGalleryUpload = (slotIndex: number | null) => {
     if (isCapturing || isUploading) return;
@@ -280,39 +402,45 @@ export function CameraStage({
     setIsUploading(true);
 
     try {
+      const filledFlags = visiblePhotos.map(Boolean);
+
       if (specificSlot !== null) {
         const photo = await loadPhotoFromFile(files[0], specificSlot);
         onPhotoCaptured(specificSlot, photo);
-        return;
-      }
-
-      // Fill empty slots first; if all slots are filled, overwrite from slot 0
-      const targetSlots: number[] = [];
-      for (let i = 0; i < template.slotCount; i++) {
-        if (!photos[i]) targetSlots.push(i);
-      }
-      if (targetSlots.length === 0) {
+        filledFlags[specificSlot] = true;
+      } else {
+        const targetSlots: number[] = [];
         for (let i = 0; i < template.slotCount; i++) {
-          targetSlots.push(i);
+          if (!visiblePhotos[i]) targetSlots.push(i);
+        }
+        if (targetSlots.length === 0) {
+          for (let i = 0; i < template.slotCount; i++) {
+            targetSlots.push(i);
+          }
+        }
+
+        const count = Math.min(files.length, targetSlots.length);
+        for (let i = 0; i < count; i++) {
+          const slotIdx = targetSlots[i];
+          const photo = await loadPhotoFromFile(files[i], slotIdx);
+          onPhotoCaptured(slotIdx, photo);
+          filledFlags[slotIdx] = true;
         }
       }
 
-      const count = Math.min(files.length, targetSlots.length);
-      for (let i = 0; i < count; i++) {
-        const slotIdx = targetSlots[i];
-        const photo = await loadPhotoFromFile(files[i], slotIdx);
-        onPhotoCaptured(slotIdx, photo);
+      if (filledFlags.every(Boolean)) {
+        onClearRetakeTarget?.();
+        onGoToStudio();
       }
     } catch (err) {
       setCaptureError(
-        err instanceof Error ? err.message : "Failed to load selected photo."
+        err instanceof Error ? err.message : "Gagal memuat foto terpilih."
       );
     } finally {
       setIsUploading(false);
     }
   };
 
-  // Use the active template's first slot aspect ratio so live framing matches export crop
   const primarySlot = template.slots[0] ?? { width: 4, height: 3 };
   const slotAspectRatio = `${primarySlot.width} / ${primarySlot.height}`;
   const mobileMaxWidthExpr = `min(100%, calc(46dvh * ${primarySlot.width} / ${primarySlot.height}))`;
@@ -322,11 +450,22 @@ export function CameraStage({
       ? `${String(activeSlotIndex + 1).padStart(2, "0")} / ${String(template.slotCount).padStart(2, "0")}`
       : `${String(capturedCount).padStart(2, "0")} / ${String(template.slotCount).padStart(2, "0")}`;
 
+  const shutterAriaLabel = isCapturing
+    ? "Batalkan sesi foto"
+    : retakeTargetSlot !== null
+      ? `Bidik ulang slot ${retakeTargetSlot + 1}`
+      : "Tap buat Bidik";
+
   return (
-    <section
-      aria-label="Camera Viewfinder"
-      className="flex flex-col gap-3.5"
-    >
+    <div className="no-print flex min-h-dvh flex-col bg-[#F7F6F2] text-[#18181B]">
+      {/* Virtual Flash Full-Viewport Illumination Overlay */}
+      {virtualFlashActive && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 z-50 bg-white"
+        />
+      )}
+
       <input
         ref={galleryInputRef}
         type="file"
@@ -334,479 +473,463 @@ export function CameraStage({
         multiple
         onChange={(e) => void handleGalleryFilesSelected(e)}
         className="sr-only"
-        aria-label="Upload photos from device gallery"
+        aria-label="Upload foto dari perangkat"
       />
 
-      {/* Viewfinder Housing */}
-      <div className="rounded-xl border border-[#E5E2DC] bg-[#FBFBF9] p-3 sm:p-4">
-        {/* Top Viewfinder Telemetry Bar */}
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
-            <span
-              className={`inline-block h-2 w-2 rounded-full ${
-                isCapturing
-                  ? "animate-pulse bg-[#D94826]"
-                  : status === "ready"
-                    ? "bg-emerald-600"
-                    : "bg-[#A1A1AA]"
-              }`}
-              aria-hidden="true"
-            />
-            <span className="font-mono text-xs font-medium tracking-wider text-[#18181B]">
-              {displayCounter}
-            </span>
-            <span className="text-xs text-[#6B6B70]">
-              {isCapturing
-                ? isRetakeMode
-                  ? `Retaking frame ${String((activeSlotIndex ?? 0) + 1).padStart(2, "0")}`
-                  : "Auto sequence"
-                : status === "ready"
-                  ? isSessionComplete
-                    ? "Session complete"
-                    : "Viewfinder ready"
-                  : "Camera offline"}
-            </span>
-          </div>
+      {/* Stage 2 Top Bar */}
+      <header className="border-b border-[#E5E2DC] bg-[#F7F6F2]">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 px-4 py-2.5 sm:px-6">
+          <button
+            type="button"
+            disabled={isCapturing}
+            onClick={onBackHome}
+            className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-[#52525B] transition-colors hover:bg-[#EFECE5] hover:text-[#18181B] disabled:opacity-45"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>Beranda</span>
+          </button>
 
-          <div className="flex items-center gap-1.5">
-            {streamDimensions && status === "ready" && (
-              <span className="hidden rounded border border-[#E5E2DC] bg-[#F3F1EB] px-2 py-1 font-mono text-[11px] text-[#6B6B70] sm:inline-block">
-                {streamDimensions.width}×{streamDimensions.height}
-              </span>
-            )}
-
-            <button
-              type="button"
-              onClick={() => setShowGrid((prev) => !prev)}
-              aria-pressed={showGrid}
-              title="Toggle rule-of-thirds composition grid"
-              aria-label="Toggle composition grid"
-              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors ${
-                showGrid
-                  ? "border-[#18181B] bg-[#18181B] text-[#F7F6F2]"
-                  : "border-[#E5E2DC] bg-white text-[#18181B] hover:bg-[#F3F1EB]"
-              }`}
-            >
-              <Grid3x3 className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Grid</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={toggleMirror}
-              disabled={isCapturing}
-              aria-pressed={isMirrored}
-              title={
-                isMirrored
-                  ? "Mirror enabled (preview and export match)"
-                  : "Mirror disabled (true orientation)"
-              }
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors disabled:opacity-50 ${
-                isMirrored
-                  ? "border-[#18181B] bg-[#18181B] text-[#F7F6F2]"
-                  : "border-[#E5E2DC] bg-white text-[#18181B] hover:bg-[#F3F1EB]"
-              }`}
-            >
-              <FlipHorizontal2 className="h-3.5 w-3.5" />
-              <span>Mirror</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void toggleFacingMode()}
-              disabled={isCapturing || status === "requesting"}
-              title="Switch between front and rear camera"
-              aria-label="Toggle front or back camera"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#E5E2DC] bg-white px-2.5 py-1.5 text-xs font-medium text-[#18181B] transition-colors hover:bg-[#F3F1EB] disabled:opacity-50"
-            >
-              <SwitchCamera className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">
-                {facingMode === "user" ? "Front" : "Rear"}
-              </span>
-            </button>
-          </div>
-        </div>
-
-        {/* Optical Viewfinder Canvas Area */}
-        <div className="flex justify-center rounded-lg border border-[#E5E2DC] bg-[#141416] p-2 sm:p-3">
+          {/* Compact Mode Switcher */}
           <div
-            className="relative w-full overflow-hidden rounded-md bg-[#141416] lg:!max-w-full"
-            style={{
-              aspectRatio: slotAspectRatio,
-              maxWidth: mobileMaxWidthExpr,
-            }}
+            role="group"
+            aria-label="Pilih layout foto"
+            className="order-3 flex w-full items-center justify-center gap-1 rounded-lg border border-[#E5E2DC] bg-[#EFECE5] p-0.5 sm:order-2 sm:w-auto"
           >
-            {/* Always mounted video element to prevent null ref race during stream attach */}
-            <video
-              ref={videoRef}
-              autoPlay
-              playsInline
-              muted
-              className={`h-full w-full object-cover transition-opacity duration-200 ${
-                status === "ready" ? "opacity-100" : "opacity-0"
-              }`}
-              style={{
-                transform: isMirrored ? "scaleX(-1)" : "none",
-                filter: activeFilter.cssFilter,
-              }}
-            />
-
-            {/* Optional Rule-of-Thirds Composition Grid */}
-            {status === "ready" && showGrid && (
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-0"
-              >
-                <div className="absolute inset-y-0 left-1/3 w-px bg-white/25" />
-                <div className="absolute inset-y-0 left-2/3 w-px bg-white/25" />
-                <div className="absolute inset-x-0 top-1/3 h-px bg-white/25" />
-                <div className="absolute inset-x-0 top-2/3 h-px bg-white/25" />
-              </div>
-            )}
-
-            {/* Minimalist optical rangefinder corner ticks when live */}
-            {status === "ready" && (
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-3"
-              >
-                <span className="absolute top-0 left-0 h-4 w-4 border-t border-l border-white/40" />
-                <span className="absolute top-0 right-0 h-4 w-4 border-t border-r border-white/40" />
-                <span className="absolute bottom-0 left-0 h-4 w-4 border-b border-l border-white/40" />
-                <span className="absolute right-0 bottom-0 h-4 w-4 border-r border-b border-white/40" />
-              </div>
-            )}
-
-            {/* Countdown Overlay */}
-            {countdownValue !== null && (
-              <div
-                aria-live="assertive"
-                className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-[#18181B]/30"
-              >
-                <span className="font-mono text-7xl font-semibold tracking-tight text-[#F7F6F2] tabular-nums drop-shadow-sm sm:text-8xl">
-                  {countdownValue}
-                </span>
-                <span className="mt-2 rounded border border-white/25 bg-[#18181B]/70 px-2.5 py-0.5 font-mono text-[11px] tracking-widest text-[#F7F6F2]">
-                  FRAME {String((activeSlotIndex ?? 0) + 1).padStart(2, "0")} /{" "}
-                  {String(template.slotCount).padStart(2, "0")}
-                </span>
-              </div>
-            )}
-
-            {/* White Screen Flash Overlay */}
-            {flashKey > 0 && (
-              <div
-                key={flashKey}
-                aria-hidden="true"
-                className="studio-flash-overlay pointer-events-none absolute inset-0 bg-white"
-              />
-            )}
-
-            {/* Requesting / Idle State */}
-            {(status === "idle" || status === "requesting") && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center gap-2.5 p-6 text-center text-[#F7F6F2]">
-                <Loader2 className="h-6 w-6 animate-spin text-[#F7F6F2]/80" />
-                <p className="text-sm font-medium">Starting camera…</p>
-                <p className="max-w-xs text-xs text-[#A1A1AA]">
-                  Accept the browser camera prompt to open the live viewfinder.
-                </p>
-              </div>
-            )}
-
-            {/* Permission Denied / No Camera / Error States + Gallery Fallback */}
-            {error && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#18181B] p-6 text-center text-[#F7F6F2]">
-                <div className="flex h-11 w-11 items-center justify-center rounded-full border border-white/15 bg-white/5">
-                  {error.code === "permission-denied" ||
-                  error.code === "insecure-context" ? (
-                    <ShieldAlert className="h-5 w-5 text-[#D94826]" />
-                  ) : (
-                    <CameraOff className="h-5 w-5 text-[#D94826]" />
-                  )}
-                </div>
-                <div className="space-y-1">
-                  <h2 className="text-sm font-semibold">{error.title}</h2>
-                  <p className="max-w-xs text-xs leading-relaxed text-[#A1A1AA]">
-                    {error.message}
-                  </p>
-                </div>
-                <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void startCamera()}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#F7F6F2] px-3.5 py-2 text-xs font-semibold text-[#18181B] transition-colors hover:bg-[#E5E2DC]"
-                  >
-                    <RefreshCw className="h-3.5 w-3.5" />
-                    <span>Retry Camera</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => triggerGalleryUpload(null)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/20 bg-white/10 px-3.5 py-2 text-xs font-semibold text-[#F7F6F2] transition-colors hover:bg-white/20"
-                  >
-                    <ImagePlus className="h-3.5 w-3.5" />
-                    <span>Upload Photos</span>
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {captureError && (
-          <p
-            role="alert"
-            className="mt-2.5 rounded-md border border-[#D94826]/30 bg-[#D94826]/10 px-3 py-1.5 text-xs text-[#9C2F15]"
-          >
-            {captureError}
-          </p>
-        )}
-
-        {/* Thumb-Friendly Shutter, Timer & Gallery Upload Dock */}
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2.5">
-          {/* Timer + Audio */}
-          <div className="flex items-center gap-2">
-            <div
-              role="group"
-              aria-label="Countdown timer duration"
-              className="inline-flex rounded-lg border border-[#E5E2DC] bg-[#F3F1EB] p-0.5"
-            >
-              {([3, 5] as const).map((sec) => (
+            {templates.map((item) => {
+              const active = item.id === template.id;
+              return (
                 <button
-                  key={sec}
+                  key={item.id}
                   type="button"
                   disabled={isCapturing}
-                  onClick={() => setTimerSeconds(sec)}
-                  className={`rounded-md px-2.5 py-1.5 font-mono text-xs font-semibold transition-colors disabled:opacity-50 ${
-                    timerSeconds === sec
-                      ? "bg-[#18181B] text-[#F7F6F2]"
+                  onClick={() => onTemplateChange(item.id)}
+                  aria-pressed={active}
+                  className={`flex-1 rounded-md px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors disabled:opacity-50 sm:flex-initial ${
+                    active
+                      ? "bg-white text-[#18181B] shadow-[0_1px_2px_rgba(24,24,27,0.06)]"
                       : "text-[#6B6B70] hover:text-[#18181B]"
                   }`}
                 >
-                  {sec}s
+                  {item.name}
                 </button>
-              ))}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setSoundEnabled((prev) => !prev)}
-              aria-pressed={soundEnabled}
-              aria-label={
-                soundEnabled ? "Mute shutter sound" : "Unmute shutter sound"
-              }
-              title={soundEnabled ? "Shutter sound on" : "Shutter sound muted"}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E2DC] bg-white text-[#18181B] transition-colors hover:bg-[#F3F1EB]"
-            >
-              {soundEnabled ? (
-                <Volume2 className="h-4 w-4" />
-              ) : (
-                <VolumeX className="h-4 w-4 text-[#6B6B70]" />
-              )}
-            </button>
+              );
+            })}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="order-2 flex items-center gap-2 sm:order-3">
+            {capturedCount > 0 && !isCapturing && (
+              <button
+                type="button"
+                onClick={onGoToStudio}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#18181B] bg-[#18181B] px-2.5 py-1.5 text-xs font-medium text-[#F7F6F2] transition-colors hover:bg-[#2E2E33]"
+              >
+                <span>Studio</span>
+                <ArrowRight className="h-3 w-3" />
+              </button>
+            )}
+
             <button
               type="button"
-              disabled={isCapturing || isUploading}
-              onClick={() => triggerGalleryUpload(null)}
-              title="Import photos from your device into strip slots"
-              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-full border border-[#E5E2DC] bg-white px-3.5 py-2 text-xs font-medium text-[#18181B] transition-colors hover:bg-[#F3F1EB] disabled:opacity-45"
+              onClick={onOpenSettings}
+              aria-label="Pengaturan kamera"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#E5E2DC] bg-white px-2.5 py-1.5 text-xs font-medium text-[#18181B] transition-colors hover:bg-[#EFECE5]"
             >
-              <ImagePlus className="h-3.5 w-3.5" />
-              <span>{isUploading ? "Loading…" : "Upload"}</span>
+              <Settings className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Pengaturan</span>
             </button>
+          </div>
+        </div>
+      </header>
 
-            {/* Primary Studio Shutter Button */}
+      {/* Main Full-Focus Viewfinder + Mini-Strip Rail */}
+      <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col justify-between gap-4 px-4 py-4 sm:px-6 sm:py-5">
+        <div className="flex flex-col items-center justify-center gap-4 lg:flex-row lg:items-stretch lg:gap-5">
+          {/* Centered Viewfinder Stage */}
+          <div className="flex w-full max-w-2xl flex-col rounded-xl border border-[#E5E2DC] bg-[#FBFBF9] p-3 sm:p-4">
+            {/* Subtle Telemetry Overlay Header */}
+            <div className="mb-2.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span
+                  className={`inline-block h-2 w-2 rounded-full ${
+                    isCapturing
+                      ? "animate-pulse bg-[#D94826]"
+                      : status === "ready"
+                        ? "bg-emerald-600"
+                        : "bg-[#A1A1AA]"
+                  }`}
+                  aria-hidden="true"
+                />
+                <span className="font-mono text-xs font-semibold tracking-wider text-[#18181B]">
+                  {displayCounter}
+                </span>
+                <span className="text-xs text-[#6B6B70]">
+                  {isCapturing
+                    ? isRetakeMode
+                      ? `Bidik ulang ${String((activeSlotIndex ?? 0) + 1).padStart(2, "0")}`
+                      : "Hitung mundur aktif"
+                    : retakeTargetSlot !== null
+                      ? `Siap ulang slot ${String(retakeTargetSlot + 1).padStart(2, "0")}`
+                      : status === "ready"
+                        ? `${settings.countdownSeconds}s timer`
+                        : "Kamera nonaktif"}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                {streamDimensions && status === "ready" && (
+                  <span className="hidden rounded border border-[#E5E2DC] bg-[#F3F1EB] px-2 py-0.5 font-mono text-[10px] text-[#6B6B70] sm:inline-block">
+                    {streamDimensions.width}×{streamDimensions.height}
+                  </span>
+                )}
+
+                <button
+                  type="button"
+                  disabled={isCapturing}
+                  onClick={() =>
+                    onUpdateSettings({ mirrorSelfie: !settings.mirrorSelfie })
+                  }
+                  aria-pressed={settings.mirrorSelfie}
+                  title="Mirror pratinjau & hasil"
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors disabled:opacity-50 ${
+                    settings.mirrorSelfie
+                      ? "border-[#18181B] bg-[#18181B] text-[#F7F6F2]"
+                      : "border-[#E5E2DC] bg-white text-[#18181B] hover:bg-[#F3F1EB]"
+                  }`}
+                >
+                  <FlipHorizontal2 className="h-3 w-3" />
+                  <span className="hidden sm:inline">Mirror</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleFlipCamera()}
+                  disabled={isCapturing || status === "requesting"}
+                  title="Ganti kamera depan / belakang"
+                  aria-label="Ganti kamera depan atau belakang"
+                  className="inline-flex items-center gap-1 rounded-md border border-[#E5E2DC] bg-white px-2 py-1 text-[11px] font-medium text-[#18181B] transition-colors hover:bg-[#F3F1EB] disabled:opacity-50"
+                >
+                  <SwitchCamera className="h-3 w-3" />
+                  <span className="hidden sm:inline">
+                    {facingMode === "user" ? "Depan" : "Belakang"}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {/* Optical Viewfinder Box */}
+            <div className="flex flex-1 items-center justify-center rounded-lg border border-[#E5E2DC] bg-[#141416] p-2 sm:p-3">
+              <div
+                className="relative w-full overflow-hidden rounded-md bg-[#141416] lg:!max-w-full"
+                style={{
+                  aspectRatio: slotAspectRatio,
+                  maxWidth: mobileMaxWidthExpr,
+                }}
+              >
+                <video
+                  ref={videoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className={`h-full w-full object-cover transition-opacity duration-200 ${
+                    status === "ready" ? "opacity-100" : "opacity-0"
+                  }`}
+                  style={{
+                    transform: settings.mirrorSelfie ? "scaleX(-1)" : "none",
+                    filter: activeFilter.cssFilter,
+                  }}
+                />
+
+                {/* Optional Rule-of-Thirds Composition Grid */}
+                {status === "ready" && settings.showGrid && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0"
+                  >
+                    <div className="absolute inset-y-0 left-1/3 w-px bg-white/25" />
+                    <div className="absolute inset-y-0 left-2/3 w-px bg-white/25" />
+                    <div className="absolute inset-x-0 top-1/3 h-px bg-white/25" />
+                    <div className="absolute inset-x-0 top-2/3 h-px bg-white/25" />
+                  </div>
+                )}
+
+                {/* Corner Framing Marks */}
+                {status === "ready" && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-3"
+                  >
+                    <span className="absolute top-0 left-0 h-4 w-4 border-t border-l border-white/45" />
+                    <span className="absolute top-0 right-0 h-4 w-4 border-t border-r border-white/45" />
+                    <span className="absolute bottom-0 left-0 h-4 w-4 border-b border-l border-white/45" />
+                    <span className="absolute right-0 bottom-0 h-4 w-4 border-r border-b border-white/45" />
+                  </div>
+                )}
+
+                {/* Countdown Overlay */}
+                {countdownValue !== null && (
+                  <div
+                    aria-live="assertive"
+                    className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-[#18181B]/30"
+                  >
+                    <span className="font-mono text-7xl font-semibold tracking-tight text-[#F7F6F2] tabular-nums drop-shadow-sm sm:text-8xl">
+                      {countdownValue}
+                    </span>
+                    <span className="mt-2 rounded border border-white/25 bg-[#18181B]/70 px-2.5 py-0.5 font-mono text-[11px] tracking-widest text-[#F7F6F2]">
+                      SLOT {String((activeSlotIndex ?? 0) + 1).padStart(2, "0")}{" "}
+                      / {String(template.slotCount).padStart(2, "0")}
+                    </span>
+                  </div>
+                )}
+
+                {/* Viewfinder Shutter Flash */}
+                {flashKey > 0 && (
+                  <div
+                    key={flashKey}
+                    aria-hidden="true"
+                    className="studio-flash-overlay pointer-events-none absolute inset-0 bg-white"
+                  />
+                )}
+
+                {/* Loading State */}
+                {(status === "idle" || status === "requesting") && (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-2.5 p-6 text-center text-[#F7F6F2]">
+                    <Loader2 className="h-6 w-6 animate-spin text-[#F7F6F2]/80" />
+                    <p className="text-sm font-medium">Menyiapkan kamera…</p>
+                    <p className="max-w-xs text-xs text-[#A1A1AA]">
+                      Izinkan akses kamera pada browser untuk membuka viewfinder.
+                    </p>
+                  </div>
+                )}
+
+                {/* Camera Error States + Direct Gallery Upload Fallback */}
+                {error && (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#18181B] p-6 text-center text-[#F7F6F2]">
+                    <div className="flex h-11 w-11 items-center justify-center rounded-full border border-white/15 bg-white/5">
+                      {error.code === "permission-denied" ||
+                      error.code === "insecure-context" ? (
+                        <ShieldAlert className="h-5 w-5 text-[#D94826]" />
+                      ) : (
+                        <CameraOff className="h-5 w-5 text-[#D94826]" />
+                      )}
+                    </div>
+                    <div className="space-y-1">
+                      <h2 className="text-sm font-semibold">{error.title}</h2>
+                      <p className="max-w-xs text-xs leading-relaxed text-[#A1A1AA]">
+                        {error.message}
+                      </p>
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void startCamera(facingMode)}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#F7F6F2] px-3.5 py-2 text-xs font-semibold text-[#18181B] transition-colors hover:bg-[#E5E2DC]"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        <span>Coba Lagi</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => triggerGalleryUpload(null)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-white/20 bg-white/10 px-3.5 py-2 text-xs font-semibold text-[#F7F6F2] transition-colors hover:bg-white/20"
+                      >
+                        <ImagePlus className="h-3.5 w-3.5" />
+                        <span>Upload Foto</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {captureError && (
+              <p
+                role="alert"
+                className="mt-2.5 rounded-md border border-[#D94826]/30 bg-[#D94826]/10 px-3 py-1.5 text-xs text-[#9C2F15]"
+              >
+                {captureError}
+              </p>
+            )}
+          </div>
+
+          {/* Floating Mini-Strip Progress Rail (Vertical on Desktop, Horizontal on Mobile) */}
+          <aside
+            aria-label="Progres slot foto"
+            className="flex w-full flex-col justify-between rounded-xl border border-[#E5E2DC] bg-[#FBFBF9] p-3 lg:w-[132px]"
+          >
+            <div className="mb-2 flex items-center justify-between lg:flex-col lg:items-start lg:gap-0.5">
+              <span className="text-[11px] font-semibold tracking-wide text-[#18181B] uppercase">
+                Slot {template.name}
+              </span>
+              <span className="font-mono text-[10px] text-[#6B6B70]">
+                {capturedCount}/{template.slotCount} terisi
+              </span>
+            </div>
+
+            <div
+              className={`grid gap-2 lg:flex lg:flex-1 lg:flex-col lg:justify-start ${
+                template.slotCount === 1
+                  ? "grid-cols-1"
+                  : template.slotCount === 3
+                    ? "grid-cols-3"
+                    : "grid-cols-4"
+              }`}
+            >
+              {template.slots.map((slot) => {
+                const photo = visiblePhotos[slot.index] ?? null;
+                const isActiveSlot =
+                  activeSlotIndex === slot.index ||
+                  (activeSlotIndex === null && retakeTargetSlot === slot.index);
+
+                return (
+                  <div
+                    key={slot.index}
+                    className={`relative overflow-hidden rounded-lg border bg-[#EFECE5] transition-colors ${
+                      isActiveSlot
+                        ? "border-[#D94826] ring-1 ring-[#D94826]"
+                        : "border-[#E5E2DC]"
+                    }`}
+                  >
+                    <div
+                      className="relative w-full overflow-hidden bg-[#E9E4D9]"
+                      style={{ aspectRatio: slotAspectRatio }}
+                    >
+                      {photo ? (
+                        <>
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={photo.thumbnailUrl}
+                            alt={`Bidikin slot ${slot.index + 1}`}
+                            className="h-full w-full object-cover"
+                            style={{
+                              transform: photo.flipped ? "scaleX(-1)" : "none",
+                              filter: activeFilter.cssFilter,
+                            }}
+                          />
+                          <button
+                            type="button"
+                            disabled={isCapturing}
+                            onClick={() =>
+                              status === "ready"
+                                ? handleRetakeSlot(slot.index)
+                                : triggerGalleryUpload(slot.index)
+                            }
+                            title={
+                              status === "ready"
+                                ? `Bidik ulang slot ${slot.index + 1}`
+                                : `Ganti foto slot ${slot.index + 1}`
+                            }
+                            aria-label={`Ulang slot ${slot.index + 1}`}
+                            className="absolute right-1 bottom-1 inline-flex h-6 w-6 items-center justify-center rounded bg-[#18181B]/80 text-[#F7F6F2] transition-colors hover:bg-[#D94826] disabled:opacity-45"
+                          >
+                            {status === "ready" ? (
+                              <RotateCcw className="h-3 w-3" />
+                            ) : (
+                              <Upload className="h-3 w-3" />
+                            )}
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isCapturing || isUploading}
+                          onClick={() => triggerGalleryUpload(slot.index)}
+                          title={`Upload foto ke slot ${slot.index + 1}`}
+                          className="flex h-full w-full flex-col items-center justify-center gap-0.5 text-[#8C8A82] transition-colors hover:bg-[#E2DDD2] hover:text-[#18181B] disabled:opacity-50"
+                        >
+                          <span className="font-mono text-[11px] font-medium">
+                            {String(slot.index + 1).padStart(2, "0")}
+                          </span>
+                          <Upload className="h-2.5 w-2.5 opacity-70" />
+                        </button>
+                      )}
+
+                      <span className="pointer-events-none absolute top-1 left-1 rounded bg-[#18181B]/70 px-1 py-0.5 font-mono text-[9px] text-[#F7F6F2]">
+                        {String(slot.index + 1).padStart(2, "0")}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </aside>
+        </div>
+
+        {/* Bottom Dock: Film Filters + Centered Circular Shutter + Upload Action */}
+        <section
+          aria-label="Filter dan tombol shutter"
+          className="flex flex-col items-center gap-3 rounded-xl border border-[#E5E2DC] bg-[#FBFBF9] px-3 py-3 sm:px-5 sm:py-4"
+        >
+          {/* Scrollable Filter Pills */}
+          <div className="flex w-full items-center gap-1.5 overflow-x-auto pb-1 sm:justify-center">
+            {FILTER_PRESET_LIST.map((preset) => {
+              const active = preset.id === filterId;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => onFilterChange(preset.id)}
+                  aria-pressed={active}
+                  className={`shrink-0 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
+                    active
+                      ? "border-[#18181B] bg-[#18181B] text-[#F7F6F2]"
+                      : "border-[#E5E2DC] bg-white text-[#18181B] hover:bg-[#EFECE5]"
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Centered Tactile Circular Shutter */}
+          <div className="flex flex-col items-center gap-1.5">
             <button
               type="button"
               onClick={handlePrimaryShutter}
               disabled={status !== "ready" && !isCapturing}
-              className={`inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-full px-4 py-2.5 text-xs font-semibold tracking-tight whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-45 sm:px-5 sm:text-sm ${
+              aria-label={shutterAriaLabel}
+              className={`group relative flex h-16 w-16 items-center justify-center rounded-full border-2 transition-transform active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 sm:h-[70px] sm:w-[70px] ${
                 isCapturing
-                  ? "bg-[#18181B] text-[#F7F6F2] hover:bg-[#2E2E33]"
-                  : "bg-[#D94826] text-[#F7F6F2] hover:bg-[#C23E1E]"
+                  ? "border-[#18181B] bg-[#18181B] text-[#F7F6F2]"
+                  : "border-[#B83B1D] bg-[#D94826] text-[#F7F6F2] hover:bg-[#C23E1E]"
               }`}
             >
+              <span className="pointer-events-none absolute inset-1 rounded-full border border-white/45" />
               {isCapturing ? (
-                <>
-                  <Square className="h-3.5 w-3.5 fill-current" />
-                  <span>Cancel</span>
-                </>
+                <Square className="h-5 w-5 fill-current" />
               ) : (
-                <>
-                  <Camera className="h-4 w-4" />
-                  <span>
-                    {isSessionComplete
-                      ? "Shoot New Strip"
-                      : capturedCount > 0
-                        ? `Resume (${template.slotCount - capturedCount} left)`
-                        : `Take ${template.slotCount} Photos`}
-                  </span>
-                </>
+                <Camera className="h-6 w-6" />
               )}
             </button>
+
+            <span className="text-xs font-semibold text-[#18181B]">
+              {isCapturing
+                ? "Hentikan"
+                : retakeTargetSlot !== null
+                  ? `Bidik ulang slot ${String(retakeTargetSlot + 1).padStart(2, "0")}`
+                  : isSessionComplete
+                    ? "Bidik sesi baru"
+                    : capturedCount > 0
+                      ? `Lanjutkan (${template.slotCount - capturedCount} tersisa)`
+                      : "Tap buat Bidik"}
+            </span>
+
+            <button
+              type="button"
+              disabled={isCapturing || isUploading}
+              onClick={() => triggerGalleryUpload(null)}
+              className="inline-flex items-center gap-1 text-xs text-[#6B6B70] underline decoration-[#CFCAC0] underline-offset-4 transition-colors hover:text-[#18181B] disabled:opacity-45"
+            >
+              <ImagePlus className="h-3.5 w-3.5" />
+              <span>
+                {isUploading
+                  ? "Memuat foto…"
+                  : "atau upload foto dari perangkat"}
+              </span>
+            </button>
           </div>
-        </div>
-      </div>
-
-      {/* Live Film Filter Bar */}
-      <div className="rounded-xl border border-[#E5E2DC] bg-[#FBFBF9] px-3 py-2.5 sm:px-4">
-        <div className="mb-2 flex items-center justify-between gap-2">
-          <span className="text-xs font-semibold tracking-wide text-[#18181B] uppercase">
-            Film Look
-          </span>
-          <span className="truncate text-[11px] text-[#6B6B70]">
-            {activeFilter.description}
-          </span>
-        </div>
-        <div className="flex flex-wrap gap-1.5">
-          {FILTER_PRESET_LIST.map((preset) => {
-            const active = preset.id === filterId;
-            return (
-              <button
-                key={preset.id}
-                type="button"
-                onClick={() => onFilterChange(preset.id)}
-                aria-pressed={active}
-                className={`shrink-0 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
-                  active
-                    ? "border-[#18181B] bg-[#18181B] text-[#F7F6F2]"
-                    : "border-[#E5E2DC] bg-white text-[#18181B] hover:bg-[#F3F1EB]"
-                }`}
-              >
-                {preset.label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Slot Contact Tray with Retake, Upload & Reorder Controls */}
-      <div className="rounded-xl border border-[#E5E2DC] bg-[#FBFBF9] p-3 sm:p-4">
-        <div className="mb-2.5 flex items-center justify-between">
-          <span className="text-xs font-semibold tracking-wide text-[#18181B] uppercase">
-            Captured Frames
-          </span>
-          <span className="font-mono text-[11px] text-[#6B6B70]">
-            {capturedCount > 0
-              ? "Retake, upload, or reorder"
-              : "Shutter or tap slot to upload"}
-          </span>
-        </div>
-
-        <div
-          className={`grid gap-2 sm:gap-2.5 ${
-            template.slotCount === 3 ? "grid-cols-3" : "grid-cols-4"
-          }`}
-        >
-          {template.slots.map((slot) => {
-            const photo = photos[slot.index] ?? null;
-            const isActiveSlot = activeSlotIndex === slot.index;
-            const canMoveLeft = slot.index > 0 && capturedCount >= 2;
-            const canMoveRight =
-              slot.index < template.slotCount - 1 && capturedCount >= 2;
-
-            return (
-              <div
-                key={slot.index}
-                className={`group relative overflow-hidden rounded-lg border bg-[#F3F1EB] transition-colors ${
-                  isActiveSlot
-                    ? "border-[#D94826] ring-1 ring-[#D94826]"
-                    : "border-[#E5E2DC]"
-                }`}
-              >
-                <div
-                  className="relative w-full overflow-hidden bg-[#ECE8DF]"
-                  style={{ aspectRatio: slotAspectRatio }}
-                >
-                  {photo ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={photo.thumbnailUrl}
-                      alt={`Bidikin captured frame ${slot.index + 1}`}
-                      className="h-full w-full object-cover"
-                      style={{ filter: activeFilter.cssFilter }}
-                    />
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={isCapturing || isUploading}
-                      onClick={() => triggerGalleryUpload(slot.index)}
-                      title={`Upload photo into frame ${slot.index + 1}`}
-                      className="flex h-full w-full flex-col items-center justify-center gap-1 text-[#8C8A82] transition-colors hover:bg-[#E5E0D5] hover:text-[#18181B] disabled:opacity-50"
-                    >
-                      <span className="font-mono text-xs font-medium">
-                        {String(slot.index + 1).padStart(2, "0")}
-                      </span>
-                      <Upload className="h-3 w-3 opacity-70" />
-                    </button>
-                  )}
-
-                  {photo && (
-                    <span className="absolute top-1.5 left-1.5 rounded bg-[#18181B]/75 px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#F7F6F2]">
-                      {String(slot.index + 1).padStart(2, "0")}
-                    </span>
-                  )}
-                </div>
-
-                {photo && (
-                  <div className="flex items-center border-t border-[#E5E2DC] bg-white">
-                    {onSwapPhotos && capturedCount >= 2 && (
-                      <button
-                        type="button"
-                        disabled={!canMoveLeft || isCapturing}
-                        onClick={() => onSwapPhotos(slot.index, slot.index - 1)}
-                        aria-label={`Move frame ${slot.index + 1} earlier`}
-                        className="flex h-7 w-6 shrink-0 items-center justify-center border-r border-[#E5E2DC] text-[#6B6B70] transition-colors hover:bg-[#F3F1EB] hover:text-[#18181B] disabled:opacity-30"
-                      >
-                        <ChevronLeft className="h-3 w-3" />
-                      </button>
-                    )}
-
-                    {status === "ready" ? (
-                      <button
-                        type="button"
-                        disabled={isCapturing}
-                        onClick={() => handleRetakeSlot(slot.index)}
-                        aria-label={`Retake frame ${slot.index + 1}`}
-                        className="flex h-7 flex-1 items-center justify-center gap-1 text-[11px] font-medium text-[#18181B] transition-colors hover:bg-[#F3F1EB] disabled:opacity-45"
-                      >
-                        <RotateCcw className="h-3 w-3" />
-                        <span className="hidden sm:inline">Retake</span>
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={isCapturing || isUploading}
-                        onClick={() => triggerGalleryUpload(slot.index)}
-                        aria-label={`Replace frame ${slot.index + 1} with upload`}
-                        className="flex h-7 flex-1 items-center justify-center gap-1 text-[11px] font-medium text-[#18181B] transition-colors hover:bg-[#F3F1EB] disabled:opacity-45"
-                      >
-                        <Upload className="h-3 w-3" />
-                        <span className="hidden sm:inline">Replace</span>
-                      </button>
-                    )}
-
-                    {onSwapPhotos && capturedCount >= 2 && (
-                      <button
-                        type="button"
-                        disabled={!canMoveRight || isCapturing}
-                        onClick={() => onSwapPhotos(slot.index, slot.index + 1)}
-                        aria-label={`Move frame ${slot.index + 1} later`}
-                        className="flex h-7 w-6 shrink-0 items-center justify-center border-l border-[#E5E2DC] text-[#6B6B70] transition-colors hover:bg-[#F3F1EB] hover:text-[#18181B] disabled:opacity-30"
-                      >
-                        <ChevronRight className="h-3 w-3" />
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      </div>
-    </section>
+        </section>
+      </main>
+    </div>
   );
 }

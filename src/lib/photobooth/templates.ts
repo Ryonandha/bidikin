@@ -272,6 +272,26 @@ const BASE_TEMPLATES: Record<string, PhotoboothTemplate> = {
     },
     defaultCaption: "BIDIKIN",
   },
+  polaroid: {
+    id: "polaroid",
+    name: "Polaroid",
+    subtitle: "1200 × 1500 px",
+    dimensions: { width: 1200, height: 1500 },
+    padding: { top: 80, right: 80, bottom: 80, left: 80 },
+    slotCount: 1,
+    // Single 1040 x 1040 window centered near the top with 380px instant-film chin
+    slots: [{ index: 0, x: 80, y: 80, width: 1040, height: 1040, radius: 6 }],
+    footer: {
+      x: 80,
+      y: 1120,
+      width: 1040,
+      height: 380,
+      alignment: "space-between",
+      showDateStamp: true,
+      showFrameCount: false,
+    },
+    defaultCaption: "BIDIKIN",
+  },
 };
 
 const templateRegistry = new Map<string, PhotoboothTemplate>(

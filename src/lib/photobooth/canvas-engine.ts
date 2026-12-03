@@ -175,6 +175,84 @@ export function captureVideoFrame(
 }
 
 /**
+ * Captures a lightweight candid frame during countdown (max width 960px)
+ * so Behind-the-Scenes contact sheets stay fast and memory-friendly.
+ */
+export function captureCandidDataUrl(
+  video: HTMLVideoElement,
+  options: { mirrored: boolean }
+): { dataUrl: string; width: number; height: number } | null {
+  const srcW = video.videoWidth;
+  const srcH = video.videoHeight;
+  if (!srcW || !srcH) return null;
+
+  const scale = Math.min(1, 960 / srcW);
+  const width = Math.max(1, Math.round(srcW * scale));
+  const height = Math.max(1, Math.round(srcH * scale));
+
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+
+  ctx.save();
+  if (options.mirrored) {
+    ctx.translate(width, 0);
+    ctx.scale(-1, 1);
+  }
+  ctx.drawImage(video, 0, 0, width, height);
+  ctx.restore();
+
+  return {
+    dataUrl: canvas.toDataURL("image/jpeg", 0.84),
+    width,
+    height,
+  };
+}
+
+/**
+ * Decodes an image dataUrl or object URL into a full CapturedPhoto canvas.
+ */
+export async function loadPhotoFromDataUrl(
+  dataUrl: string,
+  slotIndex: number,
+  mirrored = false
+): Promise<CapturedPhoto> {
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error("Unable to decode image."));
+    el.src = dataUrl;
+  });
+
+  const natW = img.naturalWidth;
+  const natH = img.naturalHeight;
+  if (!natW || !natH) {
+    throw new Error("Image has invalid dimensions.");
+  }
+
+  const maxEdge = 2400;
+  const scale = Math.min(1, maxEdge / Math.max(natW, natH));
+  const width = Math.max(1, Math.round(natW * scale));
+  const height = Math.max(1, Math.round(natH * scale));
+
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    throw new Error("Unable to initialize canvas context for photo.");
+  }
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(img, 0, 0, width, height);
+
+  return buildCapturedPhotoFromCanvas(canvas, slotIndex, mirrored);
+}
+
+/**
  * Loads an image File from the user's device gallery into a CapturedPhoto
  * normalized to at most 2400px on its longest edge so high-MP phone photos
  * remain fast while preserving crisp strip export quality.
@@ -189,38 +267,13 @@ export async function loadPhotoFromFile(
 
   const objectUrl = URL.createObjectURL(file);
   try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () =>
-        reject(new Error(`Unable to decode "${file.name}" as an image.`));
-      el.src = objectUrl;
-    });
-
-    const natW = img.naturalWidth;
-    const natH = img.naturalHeight;
-    if (!natW || !natH) {
-      throw new Error(`"${file.name}" has invalid dimensions.`);
-    }
-
-    const maxEdge = 2400;
-    const scale = Math.min(1, maxEdge / Math.max(natW, natH));
-    const width = Math.max(1, Math.round(natW * scale));
-    const height = Math.max(1, Math.round(natH * scale));
-
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) {
-      throw new Error("Unable to initialize canvas context for uploaded photo.");
-    }
-
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(img, 0, 0, width, height);
-
-    return buildCapturedPhotoFromCanvas(canvas, slotIndex, false);
+    return await loadPhotoFromDataUrl(objectUrl, slotIndex, false);
+  } catch (err) {
+    throw new Error(
+      err instanceof Error
+        ? err.message
+        : `Unable to decode "${file.name}" as an image.`
+    );
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
@@ -341,7 +394,15 @@ function renderPhotoIntoScratchCanvas(
 
   scratchCtx.imageSmoothingEnabled = true;
   scratchCtx.imageSmoothingQuality = "high";
-  drawImageCover(scratchCtx, photo.source, 0, 0, targetWidth, targetHeight);
+  if (photo.flipped) {
+    scratchCtx.save();
+    scratchCtx.translate(targetWidth, 0);
+    scratchCtx.scale(-1, 1);
+    drawImageCover(scratchCtx, photo.source, 0, 0, targetWidth, targetHeight);
+    scratchCtx.restore();
+  } else {
+    drawImageCover(scratchCtx, photo.source, 0, 0, targetWidth, targetHeight);
+  }
 
   if (filter !== "original") {
     const imgData = scratchCtx.getImageData(0, 0, targetWidth, targetHeight);
@@ -670,7 +731,10 @@ function drawThermalReceiptForeground(
   ctx.fillStyle = "#1A1A1D";
   ctx.textBaseline = "middle";
 
-  const frameLabel = `${String(template.slotCount).padStart(2, "0")} FRAMES`;
+  const frameLabel =
+    template.slotCount === 1
+      ? "01 FRAME"
+      : `${String(template.slotCount).padStart(2, "0")} FRAMES`;
 
   if (isPostcard) {
     ctx.textAlign = "left";
@@ -695,7 +759,11 @@ function drawThermalReceiptForeground(
     ctx.textAlign = "left";
     ctx.fillText(`ITEM: ${frameLabel}`, footerX, lineY);
     ctx.textAlign = "right";
-    ctx.fillText("QTY: 01 STRIP", footerX + footerW, lineY);
+    ctx.fillText(
+      template.id === "polaroid" ? "QTY: 01 PRINT" : "QTY: 01 STRIP",
+      footerX + footerW,
+      lineY
+    );
 
     const barcodeW = Math.round(footerW * 0.68);
     const barcodeH = Math.round(58 * scale);
@@ -717,7 +785,7 @@ function drawGinghamFooterMat(
   const footerW = Math.round(template.footer.width * scale);
   const footerH = Math.round(template.footer.height * scale);
 
-  const padY = Math.round(26 * scale);
+  const padY = Math.round(32 * scale);
   const boxH = Math.max(24, footerH - padY * 2);
   ctx.save();
   drawRoundedRectPath(
@@ -1119,7 +1187,12 @@ export async function renderPhotostripAsync(
 export async function generateAnimatedStripGifBlob(
   options: StripRenderOptions
 ): Promise<Blob> {
-  const gifScale = options.template.id === "grid-2x2" ? 0.36 : 0.34;
+  const gifScale =
+    options.template.id === "polaroid"
+      ? 0.42
+      : options.template.id === "grid-2x2"
+        ? 0.36
+        : 0.34;
   const frameCanvas = document.createElement("canvas");
   const gifFrames: GifFrameInput[] = [];
   const totalSlots = options.template.slotCount;
@@ -1135,11 +1208,7 @@ export async function generateAnimatedStripGifBlob(
     await ensureOverlayImage(overlayUrl);
   }
 
-  for (let step = 0; step < totalSlots; step++) {
-    const partialPhotos = options.photos.map((photo, idx) =>
-      idx <= step ? photo : null
-    );
-
+  const pushCanvasFrame = (partialPhotos: Array<CapturedPhoto | null>, delayCs: number) => {
     renderPhotostrip(frameCanvas, {
       ...options,
       photos: partialPhotos,
@@ -1161,8 +1230,21 @@ export async function generateAnimatedStripGifBlob(
       width: frameCanvas.width,
       height: frameCanvas.height,
       rgba: imgData.data,
-      delayCs: step === totalSlots - 1 ? 150 : 55,
+      delayCs,
     });
+  };
+
+  if (totalSlots === 1) {
+    // Polaroid developing reveal: blank instant frame -> exposed photo
+    pushCanvasFrame([null], 50);
+    pushCanvasFrame([options.photos[0] ?? null], 160);
+  } else {
+    for (let step = 0; step < totalSlots; step++) {
+      const partialPhotos = options.photos.map((photo, idx) =>
+        idx <= step ? photo : null
+      );
+      pushCanvasFrame(partialPhotos, step === totalSlots - 1 ? 150 : 55);
+    }
   }
 
   const gifBytes = encodeAnimatedGif(gifFrames, { loopCount: 0 });

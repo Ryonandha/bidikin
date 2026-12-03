@@ -48,6 +48,7 @@ function getLayoutFilenameSlug(templateId: TemplateId): string {
   if (templateId === "strip-3") return "strip-3";
   if (templateId === "strip-4") return "strip";
   if (templateId === "grid-2x2") return "postcard";
+  if (templateId === "polaroid") return "polaroid";
   return templateId;
 }
 
@@ -131,6 +132,16 @@ export function triggerBlobDownload(blob: Blob, filename: string): void {
   window.setTimeout(() => {
     URL.revokeObjectURL(url);
   }, 1500);
+}
+
+export function triggerDataUrlDownload(dataUrl: string, filename: string): void {
+  const anchor = document.createElement("a");
+  anchor.href = dataUrl;
+  anchor.download = filename;
+  anchor.rel = "noopener";
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
 }
 
 export async function downloadPNG(

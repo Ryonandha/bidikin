@@ -1,4 +1,11 @@
-export type TemplateId = "strip-3" | "strip-4" | "grid-2x2" | (string & {});
+export type TemplateId =
+  | "strip-3"
+  | "strip-4"
+  | "grid-2x2"
+  | "polaroid"
+  | (string & {});
+
+export type StudioStage = "landing" | "booth" | "studio";
 
 export type FrameThemeKind = "solid" | "graphic" | "overlay";
 
@@ -25,6 +32,15 @@ export type FilterId =
   | "soft-film"
   | "high-contrast-bw"
   | "cool-studio";
+
+export interface CameraSettings {
+  countdownSeconds: 3 | 5;
+  defaultFacingMode: "user" | "environment";
+  mirrorSelfie: boolean;
+  showGrid: boolean;
+  soundEnabled: boolean;
+  virtualFlash: boolean;
+}
 
 export interface SlotConfig {
   index: number;
@@ -106,6 +122,17 @@ export interface CapturedPhoto {
   slotIndex: number;
   source: HTMLCanvasElement;
   thumbnailUrl: string;
+  width: number;
+  height: number;
+  mirrored: boolean;
+  flipped?: boolean;
+  capturedAt: number;
+}
+
+export interface CandidPhoto {
+  id: string;
+  slotIndex: number;
+  dataUrl: string;
   width: number;
   height: number;
   mirrored: boolean;

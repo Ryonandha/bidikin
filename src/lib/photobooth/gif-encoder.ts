@@ -39,15 +39,17 @@ function createColorBox(
 }
 
 function buildMedianCutPalette(frames: GifFrameInput[]): Uint8Array {
-  // Sample quantized 5-bit buckets across frames for fast, accurate skin & paper tones
+  // Sample quantized 5-bit buckets evenly across ALL frames so middle slots keep true colors
   const histogram = new Map<number, number>();
-  const lastFrame = frames[frames.length - 1];
-  const sampleSources = frames.length > 1 ? [frames[0], lastFrame] : [lastFrame];
+  const perFrameSampleBudget = Math.max(
+    4000,
+    Math.floor(36000 / Math.max(1, frames.length))
+  );
 
-  for (const frame of sampleSources) {
+  for (const frame of frames) {
     const data = frame.rgba;
     const totalPixels = frame.width * frame.height;
-    const stride = Math.max(1, Math.floor(totalPixels / 25000));
+    const stride = Math.max(1, Math.floor(totalPixels / perFrameSampleBudget));
     for (let p = 0; p < totalPixels; p += stride) {
       const idx = p * 4;
       const r5 = data[idx] >> 3;

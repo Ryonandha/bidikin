@@ -1,25 +1,29 @@
 # Bidikin — Online Analog Photobooth
 
-A fast, zero-backend online photobooth web application built with **Next.js (App Router)**, **TypeScript**, **Tailwind CSS**, and **Lucide React**.
+A tactile 3-stage, zero-backend online photobooth built with **Next.js (App Router)**, **TypeScript**, **Tailwind CSS**, and **Lucide React**.
 
 Repository: https://github.com/Ryonandha/bidikin
 
-## Features
+## 3-Stage Studio Flow
 
-- **Flexible Live Camera & Gallery Input (`src/components/photobooth/CameraStage.tsx`, `src/hooks/useCamera.ts`)**:
-  - Client-side `getUserMedia` capture with graceful permission-denied, missing-camera, and insecure-context error states.
-  - Device gallery photo upload (`Upload` / per-slot upload, including direct fallback when camera is offline) with `drawImageCover()` center-crop normalization.
-  - Front/rear camera toggle, horizontal mirror toggle (enabled by default for front camera, applied identically to live preview and exports), optional rule-of-thirds composition grid, and per-slot **Retake** + frame reordering (`←` / `→`).
-  - Auto-capture sequence with selectable `3s` / `5s` timer, visual countdown overlay, white flash animation, and Web Audio API synthesized mechanical shutter and countdown ticks.
-- **Typed Layouts, Graphic Designs & Overlays (`src/lib/photobooth/`)**:
-  - `strip-3`: Classic 1×3 vertical photostrip (`1200×2800` PNG export).
-  - `strip-4`: Classic 1×4 vertical photostrip (`1200×3600` PNG export).
-  - `grid-2x2`: 2×2 postcard grid (`1800×2400` PNG export).
-  - Curated live + export filters (`Original`, `Warm Analog`, `Soft Film`, `High-Contrast B&W`, `Cool Studio`), 5 solid paper colors (`Warm Paper`, `Classic White`, `Charcoal Black`, `Sage`, `Soft Butter`), 4 built-in graphic designs (`35mm Film`, `Editorial Grid`, `Thermal Receipt`, `Gingham Soft`), custom transparent `.PNG` overlay upload (plus static overlay mapping in `public/frames/`), and one-click **Download Slot Guide** export for Figma/Canva frame design.
-- **Upgraded Export & Phase-2 Ready Sharing (`src/lib/photobooth/export-service.ts`, `gif-encoder.ts`)**:
-  - Instant local full-res PNG download (`bidikin-strip-YYYYMMDD-HHmm.png` / `bidikin-strip-3-...` / `bidikin-postcard-...`).
-  - Pure client-side sequential reveal **Animated GIF** export (`bidikin-*.gif`) and native mobile/browser **Share PNG** via Web Share API.
-  - Typed `ShareProvider` extension interface ready for Phase 2 cloud upload and QR code generation.
+1. **Landing (`src/components/photobooth/LandingStage.tsx`)**: Editorial studio entrance with direct **Mulai Bidik** camera entry or **Upload Foto dari Galeri**.
+2. **Booth (`src/components/photobooth/CameraStage.tsx`, `SettingsDrawer.tsx`, `src/hooks/useCamera.ts`)**:
+   - Full-focus viewfinder with `3s`/`5s` countdown, **Virtual Flash** full-screen illumination, **Grid Komposisi (3×3)**, mirror & camera flip, and live `Film Look` filters.
+   - Silently captures 2 lightweight **Behind the Scenes (Candid)** frames per slot during webcam countdowns.
+   - Persistent 4-slot photo buffer (`src/lib/photobooth/session-buffer.ts`) so switching between layouts preserves all captured slots.
+3. **Print Studio (`src/components/photobooth/StripPreviewPanel.tsx`, `CandidContactSheetModal.tsx`)**:
+   - `Foto` / `GIF` live preview switcher with paper slide-down reveal animation.
+   - **Behind the Scenes** 35mm contact sheet modal to save candid frames or swap one into any strip slot.
+   - Frame colors (`Warm Paper`, `Classic White`, `Charcoal Black`, `Sage`, `Soft Butter`), 4 graphic designs (`35mm Film`, `Editorial Grid`, `Thermal Receipt`, `Gingham Soft`), custom `.PNG` overlay upload, `Terakhir Dipakai` quick strip, and **Download Slot Guide**.
+   - Per-slot **Flip Horizontal**, reorder (`↑`/`↓`), retake, and gallery replace controls.
+   - Export via **Download PNG**, **Print Langsung** (`@media print`), **Export Animated GIF** (`src/lib/photobooth/gif-encoder.ts`), and native **Share PNG**.
+
+## Layouts
+
+- `strip-3`: 1×3 Strip (`1200×2800` px)
+- `strip-4`: 1×4 Strip (`1200×3600` px)
+- `grid-2x2`: 2×2 Postcard (`1800×2400` px)
+- `polaroid`: Polaroid (`1200×1500` px)
 
 ## Getting Started
 
@@ -28,7 +32,7 @@ npm install
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) in your browser and grant camera permission (or upload photos from your device).
+Open [http://localhost:3000](http://localhost:3000) in your browser.
 
 ## Verification
 

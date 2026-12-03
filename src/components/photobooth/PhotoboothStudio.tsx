@@ -8,17 +8,32 @@ import React, {
   useState,
   useSyncExternalStore,
 } from "react";
-import { Aperture, Grid2x2, Rows4, Trash2 } from "lucide-react";
+import { CandidContactSheetModal } from "./CandidContactSheetModal";
 import { CameraStage } from "./CameraStage";
+import { LandingStage } from "./LandingStage";
+import { SettingsDrawer } from "./SettingsDrawer";
 import { StripPreviewPanel } from "./StripPreviewPanel";
 import {
+  useCameraSettings,
+  useRecentFrames,
+} from "@/hooks/useStudioPreferences";
+import {
   clearOverlayCache,
+  createEmptyPhotoBuffer,
   DEFAULT_TEMPLATE_ID,
+  getPhotosForTemplate,
   getTemplate,
   listTemplates,
+  loadPhotoFromDataUrl,
+  loadPhotoFromFile,
+  setPhotoInBuffer,
+  swapPhotosInBuffer,
+  togglePhotoFlipInBuffer,
+  type CandidPhoto,
   type CapturedPhoto,
   type FilterId,
   type FrameThemeId,
+  type StudioStage,
   type TemplateId,
 } from "@/lib/photobooth";
 
@@ -32,6 +47,10 @@ export function PhotoboothStudio() {
     () => false
   );
 
+  const { settings, updateSettings } = useCameraSettings();
+  const { recentFrames, recordRecentFrame } = useRecentFrames();
+
+  const [stage, setStage] = useState<StudioStage>("landing");
   const [templateId, setTemplateId] = useState<TemplateId>(DEFAULT_TEMPLATE_ID);
   const [frameTheme, setFrameTheme] = useState<FrameThemeId>("warm-paper");
   const [filterId, setFilterId] = useState<FilterId>("original");
@@ -43,22 +62,27 @@ export function PhotoboothStudio() {
   const [customOverlayName, setCustomOverlayName] = useState<string | null>(
     null
   );
+
+  // Persistent 4-slot photo buffer so switching layouts never discards slot 3/4
+  const [photoBuffer, setPhotoBuffer] = useState<Array<CapturedPhoto | null>>(
+    () => createEmptyPhotoBuffer()
+  );
+  const [candidPhotos, setCandidPhotos] = useState<CandidPhoto[]>([]);
+  const [retakeTargetSlot, setRetakeTargetSlot] = useState<number | null>(null);
   const [isCapturing, setIsCapturing] = useState<boolean>(false);
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [candidModalOpen, setCandidModalOpen] = useState<boolean>(false);
+  const [printRevealKey, setPrintRevealKey] = useState<number>(1);
   const [capturedTimestamp, setCapturedTimestamp] = useState<Date | null>(null);
 
   const activeOverlayUrlRef = useRef<string | null>(null);
   const template = getTemplate(templateId);
-
-  const [photos, setPhotos] = useState<Array<CapturedPhoto | null>>(() =>
-    Array.from({ length: template.slotCount }, () => null)
-  );
 
   const sessionTimestamp = useMemo(() => {
     if (capturedTimestamp) return capturedTimestamp;
     return isClient ? new Date() : null;
   }, [capturedTimestamp, isClient]);
 
-  // Clean up any active custom overlay ObjectURL on unmount
   useEffect(() => {
     return () => {
       if (activeOverlayUrlRef.current) {
@@ -68,6 +92,19 @@ export function PhotoboothStudio() {
       }
     };
   }, []);
+
+  const enterStudioStage = useCallback(() => {
+    setPrintRevealKey((k) => k + 1);
+    setStage("studio");
+  }, []);
+
+  const handleFrameThemeChange = useCallback(
+    (nextThemeId: FrameThemeId) => {
+      setFrameTheme(nextThemeId);
+      recordRecentFrame(nextThemeId);
+    },
+    [recordRecentFrame]
+  );
 
   const handleUploadCustomOverlay = (file: File) => {
     if (activeOverlayUrlRef.current) {
@@ -95,15 +132,8 @@ export function PhotoboothStudio() {
   const handleTemplateChange = useCallback(
     (nextId: TemplateId) => {
       if (isCapturing || nextId === templateId) return;
-      const nextTemplate = getTemplate(nextId);
       setTemplateId(nextId);
-      setPhotos((prev) => {
-        const resized: Array<CapturedPhoto | null> = Array.from(
-          { length: nextTemplate.slotCount },
-          (_, idx) => prev[idx] ?? null
-        );
-        return resized;
-      });
+      setRetakeTargetSlot(null);
     },
     [isCapturing, templateId]
   );
@@ -111,150 +141,176 @@ export function PhotoboothStudio() {
   const handlePhotoCaptured = useCallback(
     (slotIndex: number, photo: CapturedPhoto) => {
       setCapturedTimestamp(new Date());
-      setPhotos((prev) => {
-        const next = [...prev];
-        next[slotIndex] = photo;
-        return next;
-      });
+      setPhotoBuffer((prev) => setPhotoInBuffer(prev, slotIndex, photo));
     },
     []
   );
 
+  const handleCandidCaptured = useCallback((candid: CandidPhoto) => {
+    setCandidPhotos((prev) => [...prev, candid]);
+  }, []);
+
+  const handleFlipSlot = useCallback((slotIndex: number) => {
+    setPhotoBuffer((prev) => togglePhotoFlipInBuffer(prev, slotIndex));
+  }, []);
+
+  const handleSwapSlots = useCallback((indexA: number, indexB: number) => {
+    setPhotoBuffer((prev) => swapPhotosInBuffer(prev, indexA, indexB));
+  }, []);
+
   const handleResetSession = useCallback(() => {
     if (isCapturing) return;
-    setPhotos(Array.from({ length: template.slotCount }, () => null));
+    setPhotoBuffer(createEmptyPhotoBuffer());
+    setCandidPhotos([]);
+    setRetakeTargetSlot(null);
     setCapturedTimestamp(new Date());
-  }, [isCapturing, template.slotCount]);
+  }, [isCapturing]);
 
-  const handleSwapPhotos = useCallback(
-    (indexA: number, indexB: number) => {
-      if (isCapturing) return;
-      setPhotos((prev) => {
-        if (
-          indexA < 0 ||
-          indexB < 0 ||
-          indexA >= prev.length ||
-          indexB >= prev.length ||
-          indexA === indexB
-        ) {
-          return prev;
-        }
-        const next = [...prev];
-        const temp = next[indexA];
-        next[indexA] = next[indexB];
-        next[indexB] = temp;
-        return next;
-      });
+  const handleStartNewSessionFromStudio = useCallback(() => {
+    setPhotoBuffer(createEmptyPhotoBuffer());
+    setCandidPhotos([]);
+    setRetakeTargetSlot(null);
+    setCandidModalOpen(false);
+    setCapturedTimestamp(new Date());
+    setStage("booth");
+  }, []);
+
+  const handleRetakeSlotInBooth = useCallback((slotIndex: number) => {
+    setRetakeTargetSlot(slotIndex);
+    setStage("booth");
+  }, []);
+
+  const handleLandingGalleryUpload = useCallback(
+    async (files: File[]) => {
+      let nextBuffer = createEmptyPhotoBuffer();
+      const maxSlots = Math.min(files.length, 4);
+
+      for (let i = 0; i < maxSlots; i++) {
+        const photo = await loadPhotoFromFile(files[i], i);
+        nextBuffer = setPhotoInBuffer(nextBuffer, i, photo);
+      }
+
+      setPhotoBuffer(nextBuffer);
+      setCandidPhotos([]);
+      setRetakeTargetSlot(null);
+      setCapturedTimestamp(new Date());
+
+      const activeFilled = getPhotosForTemplate(nextBuffer, template).every(
+        Boolean
+      );
+      if (activeFilled) {
+        enterStudioStage();
+      } else {
+        setStage("booth");
+      }
     },
-    [isCapturing]
+    [enterStudioStage, template]
   );
 
-  const hasAnyPhotos = photos.some(Boolean);
+  const handleUseCandidInSlot = useCallback(
+    async (candid: CandidPhoto, targetSlotIndex: number) => {
+      const converted = await loadPhotoFromDataUrl(
+        candid.dataUrl,
+        targetSlotIndex,
+        candid.mirrored
+      );
+      setPhotoBuffer((prev) =>
+        setPhotoInBuffer(prev, targetSlotIndex, converted)
+      );
+      setCapturedTimestamp(new Date());
+      setCandidModalOpen(false);
+    },
+    []
+  );
 
   return (
-    <div className="min-h-dvh bg-[#F7F6F2] text-[#18181B]">
-      {/* Studio Header */}
-      <header className="border-b border-[#E5E2DC] bg-[#F7F6F2]">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E2DC] bg-white text-[#18181B]">
-              <Aperture className="h-4 w-4" />
-            </div>
-            <div>
-              <h1 className="text-sm font-semibold tracking-tight text-[#18181B]">
-                Bidikin
-              </h1>
-              <p className="font-mono text-[10px] tracking-wider text-[#6B6B70] uppercase">
-                ONLINE PHOTOBOOTH · CLIENT-SIDE
-              </p>
-            </div>
-          </div>
+    <>
+      {stage === "landing" && (
+        <LandingStage
+          onStartBooth={() => setStage("booth")}
+          onUploadFromGallery={handleLandingGalleryUpload}
+        />
+      )}
 
-          <div className="flex items-center gap-2">
-            {/* Layout Template Switcher */}
-            <div
-              role="group"
-              aria-label="Photostrip layout template"
-              className="inline-flex rounded-lg border border-[#E5E2DC] bg-[#EFECE5] p-0.5"
-            >
-              {templates.map((item) => {
-                const active = item.id === templateId;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    disabled={isCapturing}
-                    onClick={() => handleTemplateChange(item.id)}
-                    aria-pressed={active}
-                    className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors disabled:opacity-50 ${
-                      active
-                        ? "bg-white text-[#18181B] shadow-[0_1px_2px_rgba(24,24,27,0.06)]"
-                        : "text-[#6B6B70] hover:text-[#18181B]"
-                    }`}
-                  >
-                    {item.id === "grid-2x2" ? (
-                      <Grid2x2 className="h-3.5 w-3.5" />
-                    ) : (
-                      <Rows4 className="h-3.5 w-3.5" />
-                    )}
-                    <span>{item.name}</span>
-                  </button>
-                );
-              })}
-            </div>
+      {stage === "booth" && (
+        <CameraStage
+          templates={templates}
+          template={template}
+          onTemplateChange={handleTemplateChange}
+          filterId={filterId}
+          onFilterChange={setFilterId}
+          photos={photoBuffer}
+          settings={settings}
+          onUpdateSettings={updateSettings}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onBackHome={() => {
+            setRetakeTargetSlot(null);
+            setStage("landing");
+          }}
+          onGoToStudio={enterStudioStage}
+          onPhotoCaptured={handlePhotoCaptured}
+          onCandidCaptured={handleCandidCaptured}
+          onResetSession={handleResetSession}
+          onCapturingChange={setIsCapturing}
+          retakeTargetSlot={retakeTargetSlot}
+          onClearRetakeTarget={() => setRetakeTargetSlot(null)}
+        />
+      )}
 
-            {hasAnyPhotos && (
-              <button
-                type="button"
-                disabled={isCapturing}
-                onClick={handleResetSession}
-                title="Clear all captured frames"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E5E2DC] bg-white px-2.5 py-1.5 text-xs font-medium text-[#18181B] transition-colors hover:bg-[#EFECE5] disabled:opacity-50"
-              >
-                <Trash2 className="h-3.5 w-3.5 text-[#6B6B70]" />
-                <span className="hidden sm:inline">Clear</span>
-              </button>
-            )}
-          </div>
-        </div>
-      </header>
+      {stage === "studio" && (
+        <StripPreviewPanel
+          templates={templates}
+          template={template}
+          onTemplateChange={handleTemplateChange}
+          photos={photoBuffer}
+          candidPhotos={candidPhotos}
+          frameTheme={frameTheme}
+          recentFrames={recentFrames}
+          onFrameThemeChange={handleFrameThemeChange}
+          filterId={filterId}
+          onFilterChange={setFilterId}
+          filmGrain={filmGrain}
+          onFilmGrainChange={setFilmGrain}
+          caption={caption}
+          onCaptionChange={setCaption}
+          showDateStamp={showDateStamp}
+          onShowDateStampChange={setShowDateStamp}
+          hideOverlayText={hideOverlayText}
+          onHideOverlayTextChange={setHideOverlayText}
+          customOverlayUrl={customOverlayUrl}
+          customOverlayName={customOverlayName}
+          onUploadCustomOverlay={handleUploadCustomOverlay}
+          onClearCustomOverlay={handleClearCustomOverlay}
+          onFlipSlot={handleFlipSlot}
+          onSwapSlots={handleSwapSlots}
+          onReplaceSlotPhoto={handlePhotoCaptured}
+          onRetakeSlotInBooth={handleRetakeSlotInBooth}
+          onBackToBooth={() => {
+            setRetakeTargetSlot(null);
+            setStage("booth");
+          }}
+          onStartNewSession={handleStartNewSessionFromStudio}
+          onOpenCandidModal={() => setCandidModalOpen(true)}
+          printRevealKey={printRevealKey}
+          sessionTimestamp={sessionTimestamp}
+        />
+      )}
 
-      {/* Main Responsive Two-Column Workspace */}
-      <main className="mx-auto max-w-7xl px-4 py-4 sm:px-6 sm:py-6">
-        <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1.25fr)_minmax(360px,0.95fr)] xl:grid-cols-[minmax(0,1.25fr)_minmax(440px,1fr)]">
-          <CameraStage
-            template={template}
-            filterId={filterId}
-            onFilterChange={setFilterId}
-            photos={photos}
-            onPhotoCaptured={handlePhotoCaptured}
-            onSwapPhotos={handleSwapPhotos}
-            onResetSession={handleResetSession}
-            onCapturingChange={setIsCapturing}
-          />
+      <SettingsDrawer
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        settings={settings}
+        onUpdateSettings={updateSettings}
+      />
 
-          <StripPreviewPanel
-            template={template}
-            photos={photos}
-            frameTheme={frameTheme}
-            onFrameThemeChange={setFrameTheme}
-            filterId={filterId}
-            filmGrain={filmGrain}
-            onFilmGrainChange={setFilmGrain}
-            caption={caption}
-            onCaptionChange={setCaption}
-            showDateStamp={showDateStamp}
-            onShowDateStampChange={setShowDateStamp}
-            hideOverlayText={hideOverlayText}
-            onHideOverlayTextChange={setHideOverlayText}
-            customOverlayUrl={customOverlayUrl}
-            customOverlayName={customOverlayName}
-            onUploadCustomOverlay={handleUploadCustomOverlay}
-            onClearCustomOverlay={handleClearCustomOverlay}
-            sessionTimestamp={sessionTimestamp}
-          />
-        </div>
-      </main>
-    </div>
+      <CandidContactSheetModal
+        open={candidModalOpen}
+        onClose={() => setCandidModalOpen(false)}
+        candidPhotos={candidPhotos}
+        slotCount={template.slotCount}
+        filterId={filterId}
+        onUseCandidInSlot={handleUseCandidInSlot}
+      />
+    </>
   );
 }

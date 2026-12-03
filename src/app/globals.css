@@ -34,3 +34,53 @@ body {
 .studio-flash-overlay {
   animation: studio-flash 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
+
+@keyframes paper-print-reveal {
+  0% {
+    opacity: 0;
+    transform: translateY(-28px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.print-slide-reveal {
+  animation: paper-print-reveal 480ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .studio-flash-overlay,
+  .print-slide-reveal {
+    animation: none !important;
+  }
+}
+
+/* Clean full-bleed strip printing via browser Print Langsung */
+.print-only-sheet {
+  display: none;
+}
+
+@media print {
+  @page {
+    margin: 12mm;
+  }
+
+  body {
+    background: #ffffff !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only-sheet {
+    display: flex !important;
+    min-height: 92vh;
+    width: 100%;
+    align-items: center;
+    justify-content: center;
+    background: #ffffff !important;
+  }
+}
