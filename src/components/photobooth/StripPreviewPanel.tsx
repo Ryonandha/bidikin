@@ -1,21 +1,32 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   Check,
   Download,
   FileDown,
+  Film,
   Loader2,
+  Share2,
   Sparkles,
   Upload,
   X,
 } from "lucide-react";
 import {
+  buildAnimatedGifFilename,
   buildSlotGuideFilename,
+  canNativeShareFiles,
   downloadPNG,
   ensureOverlayImage,
   exportStrip,
   formatStripTimestamp,
+  generateAnimatedStripGifBlob,
   generateSlotGuideCanvas,
   getFrameTheme,
   GRAPHIC_THEME_LIST,
@@ -23,7 +34,9 @@ import {
   renderPhotostrip,
   renderPhotostripAsync,
   resolveThemeOverlayUrl,
+  shareStripPng,
   SOLID_THEME_LIST,
+  triggerBlobDownload,
   type CapturedPhoto,
   type FilterId,
   type FrameTheme,
@@ -31,6 +44,8 @@ import {
   type OverlayLoadStatus,
   type PhotoboothTemplate,
 } from "@/lib/photobooth";
+
+const subscribeNoop = () => () => {};
 
 export interface StripPreviewPanelProps {
   template: PhotoboothTemplate;
@@ -117,12 +132,21 @@ export function StripPreviewPanel({
     activeTheme.kind === "solid" ? "color" : "design"
   );
   const [isExporting, setIsExporting] = useState(false);
+  const [isExportingGif, setIsExportingGif] = useState(false);
+  const [isSharing, setIsSharing] = useState(false);
   const [exportSuccess, setExportSuccess] = useState(false);
+  const [gifSuccess, setGifSuccess] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const [loadedOverlay, setLoadedOverlay] = useState<{
     url: string;
     ok: boolean;
   } | null>(null);
+
+  const canShare = useSyncExternalStore(
+    subscribeNoop,
+    () => canNativeShareFiles(),
+    () => false
+  );
 
   const capturedCount = photos.filter(Boolean).length;
   const isComplete = capturedCount >= template.slotCount;
@@ -244,6 +268,73 @@ export function StripPreviewPanel({
     }
   };
 
+  const handleDownloadGif = async () => {
+    if (!isComplete || isExportingGif) return;
+
+    setIsExportingGif(true);
+    setExportError(null);
+
+    try {
+      const gifBlob = await generateAnimatedStripGifBlob({
+        template,
+        photos,
+        frameTheme,
+        filter: filterId,
+        filmGrain,
+        caption,
+        timestamp: sessionTimestamp ?? new Date(),
+        showDateStamp,
+        hideTypography: effectiveHideTypography,
+        customOverlayUrl,
+      });
+
+      triggerBlobDownload(gifBlob, buildAnimatedGifFilename(template.id));
+      setGifSuccess(true);
+      window.setTimeout(() => setGifSuccess(false), 2200);
+    } catch (err) {
+      setExportError(
+        err instanceof Error ? err.message : "Unable to encode animated GIF."
+      );
+    } finally {
+      setIsExportingGif(false);
+    }
+  };
+
+  const handleShareStrip = async () => {
+    if (!isComplete || isSharing) return;
+
+    setIsSharing(true);
+    setExportError(null);
+
+    try {
+      const exportCanvas = document.createElement("canvas");
+      await renderPhotostripAsync(exportCanvas, {
+        template,
+        photos,
+        frameTheme,
+        filter: filterId,
+        filmGrain,
+        caption,
+        timestamp: sessionTimestamp ?? new Date(),
+        showDateStamp,
+        hideTypography: effectiveHideTypography,
+        customOverlayUrl,
+        scale: 1,
+      });
+
+      await shareStripPng(exportCanvas, {
+        templateId: template.id,
+        title: "Bidikin Photostrip",
+      });
+    } catch (err) {
+      setExportError(
+        err instanceof Error ? err.message : "Unable to open share sheet."
+      );
+    } finally {
+      setIsSharing(false);
+    }
+  };
+
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -252,7 +343,7 @@ export function StripPreviewPanel({
     e.target.value = "";
   };
 
-  const isVerticalStrip = template.id === "strip-4";
+  const isVerticalStrip = template.id !== "grid-2x2";
   const expectedDimText = `${template.dimensions.width}×${template.dimensions.height} PNG transparent`;
 
   return (
@@ -288,7 +379,7 @@ export function StripPreviewPanel({
           <div className="flex items-center justify-center rounded-lg border border-[#E5E2DC] bg-[#EFECE5] p-4">
             <canvas
               ref={previewCanvasRef}
-              aria-label="Live photostrip canvas preview"
+              aria-label="Bidikin live photostrip canvas preview"
               className={`h-auto w-full rounded-[2px] shadow-[0_14px_30px_-14px_rgba(24,24,27,0.28)] ${
                 isVerticalStrip ? "max-w-[175px]" : "max-w-[290px]"
               }`}
@@ -584,7 +675,7 @@ export function StripPreviewPanel({
               </div>
             </div>
 
-            {/* Download PNG CTA */}
+            {/* Download PNG, Animated GIF & Native Share CTAs */}
             <div className="flex flex-col gap-2 pt-1">
               <button
                 type="button"
@@ -609,6 +700,57 @@ export function StripPreviewPanel({
                   </>
                 )}
               </button>
+
+              <div
+                className={`grid gap-2 ${
+                  canShare ? "grid-cols-2" : "grid-cols-1"
+                }`}
+              >
+                <button
+                  type="button"
+                  disabled={!isComplete || isExportingGif}
+                  onClick={() => void handleDownloadGif()}
+                  className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-[#E5E2DC] bg-white px-3 py-2 text-xs font-medium text-[#18181B] transition-colors hover:bg-[#F3F1EB] disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  {isExportingGif ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <span>Encoding GIF…</span>
+                    </>
+                  ) : gifSuccess ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-600" />
+                      <span>Saved GIF</span>
+                    </>
+                  ) : (
+                    <>
+                      <Film className="h-3.5 w-3.5" />
+                      <span>Export Animated GIF</span>
+                    </>
+                  )}
+                </button>
+
+                {canShare && (
+                  <button
+                    type="button"
+                    disabled={!isComplete || isSharing}
+                    onClick={() => void handleShareStrip()}
+                    className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-[#E5E2DC] bg-white px-3 py-2 text-xs font-medium text-[#18181B] transition-colors hover:bg-[#F3F1EB] disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    {isSharing ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <span>Sharing…</span>
+                      </>
+                    ) : (
+                      <>
+                        <Share2 className="h-3.5 w-3.5" />
+                        <span>Share PNG</span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
 
               {!isComplete && (
                 <p className="text-center text-[11px] text-[#6B6B70]">

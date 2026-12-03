@@ -10,8 +10,10 @@ import {
   drawImageCover,
   formatStripTimestamp,
   generateSlotGuideCanvas,
+  loadPhotoFromFile,
   renderPhotostrip,
 } from "../src/lib/photobooth/canvas-engine";
+import { encodeAnimatedGif } from "../src/lib/photobooth/gif-encoder";
 import {
   FRAME_THEME_LIST,
   getFrameTheme,
@@ -25,6 +27,7 @@ import {
   SOLID_THEME_LIST,
 } from "../src/lib/photobooth/templates";
 import {
+  buildAnimatedGifFilename,
   buildDefaultFilename,
   buildSlotGuideFilename,
   createNotConfiguredShareProvider,
@@ -144,7 +147,11 @@ test("captureVideoFrame preserves mirror consistency between preview and capture
   }
 });
 
-test("templates define valid 1200x3600 strip-4 and 1800x2400 grid-2x2 layouts plus dynamic registration", () => {
+test("templates define valid strip-3, strip-4, and grid-2x2 layouts plus dynamic registration", () => {
+  const strip3 = getTemplate("strip-3");
+  assert.deepEqual(strip3.dimensions, { width: 1200, height: 2800 });
+  assert.equal(strip3.slots.length, 3);
+
   const strip4 = getTemplate("strip-4");
   assert.deepEqual(strip4.dimensions, { width: 1200, height: 3600 });
   assert.equal(strip4.slots.length, 4);
@@ -153,7 +160,7 @@ test("templates define valid 1200x3600 strip-4 and 1800x2400 grid-2x2 layouts pl
   assert.deepEqual(grid.dimensions, { width: 1800, height: 2400 });
   assert.equal(grid.slots.length, 4);
 
-  for (const tpl of [strip4, grid]) {
+  for (const tpl of [strip3, strip4, grid]) {
     for (const slot of tpl.slots) {
       assert.ok(slot.x >= 0 && slot.y >= 0);
       assert.ok(slot.x + slot.width <= tpl.dimensions.width);
@@ -223,9 +230,10 @@ test("frame themes support solid colors, 4 built-in graphic designs, and layout-
   );
 });
 
-test("templates use JEPRETIN default caption across layouts", () => {
-  assert.equal(getTemplate("strip-4").defaultCaption, "JEPRETIN");
-  assert.equal(getTemplate("grid-2x2").defaultCaption, "JEPRETIN");
+test("templates use BIDIKIN default caption across layouts", () => {
+  assert.equal(getTemplate("strip-3").defaultCaption, "BIDIKIN");
+  assert.equal(getTemplate("strip-4").defaultCaption, "BIDIKIN");
+  assert.equal(getTemplate("grid-2x2").defaultCaption, "BIDIKIN");
 });
 
 test("filter presets apply deterministic pixel transforms", () => {
@@ -306,16 +314,17 @@ test("renderPhotostrip renders graphic designs, honors hideTypography, and gener
   } as unknown as Document;
 
   try {
+    const strip3 = getTemplate("strip-3");
     const strip4 = getTemplate("strip-4");
     const grid2x2 = getTemplate("grid-2x2");
 
-    for (const tpl of [strip4, grid2x2]) {
+    for (const tpl of [strip3, strip4, grid2x2]) {
       for (const theme of GRAPHIC_THEME_LIST) {
         textCalls.length = 0;
         const target = makeMockCanvas();
         renderPhotostrip(target, {
           template: tpl,
-          photos: [null, null, null, null],
+          photos: Array.from({ length: tpl.slotCount }, () => null),
           frameTheme: theme.id,
           filter: "original",
           filmGrain: false,
@@ -326,6 +335,13 @@ test("renderPhotostrip renders graphic designs, honors hideTypography, and gener
         assert.equal(target.width, tpl.dimensions.width);
         assert.equal(target.height, tpl.dimensions.height);
         assert.ok(textCalls.includes("TOKYO NIGHT"));
+        if (theme.id === "thermal-receipt") {
+          const expectedItem = `ITEM: ${String(tpl.slotCount).padStart(2, "0")} FRAMES`;
+          assert.ok(
+            textCalls.some((t) => t.includes(expectedItem)),
+            `Expected thermal item text ${expectedItem}`
+          );
+        }
       }
     }
 
@@ -350,7 +366,7 @@ test("renderPhotostrip renders graphic designs, honors hideTypography, and gener
     const guide = generateSlotGuideCanvas(grid2x2);
     assert.equal(guide.width, 1800);
     assert.equal(guide.height, 2400);
-    assert.ok(textCalls.some((t) => t.includes("JEPRETIN SLOT GUIDE")));
+    assert.ok(textCalls.some((t) => t.includes("BIDIKIN SLOT GUIDE")));
     assert.ok(textCalls.includes("SLOT 01"));
     assert.ok(textCalls.includes("SLOT 04"));
   } finally {
@@ -358,20 +374,32 @@ test("renderPhotostrip renders graphic designs, honors hideTypography, and gener
   }
 });
 
-test("export service builds jepretin filenames, supports ShareProvider extension, and exposes typed Phase 2 stub", async () => {
+test("export service builds bidikin filenames, supports ShareProvider extension, and exposes typed Phase 2 stub", async () => {
   const sampleDate = new Date(2026, 11, 3, 2, 49, 5);
   assert.equal(formatStripTimestamp(sampleDate), "2026.12.03 · 02:49");
   assert.equal(
+    buildDefaultFilename("strip-3", sampleDate),
+    "bidikin-strip-3-20261203-0249.png"
+  );
+  assert.equal(
     buildDefaultFilename("strip-4", sampleDate),
-    "jepretin-strip-20261203-0249.png"
+    "bidikin-strip-20261203-0249.png"
   );
   assert.equal(
     buildDefaultFilename("grid-2x2", sampleDate),
-    "jepretin-postcard-20261203-0249.png"
+    "bidikin-postcard-20261203-0249.png"
+  );
+  assert.equal(
+    buildAnimatedGifFilename("strip-4", sampleDate),
+    "bidikin-strip-20261203-0249.gif"
+  );
+  assert.equal(
+    buildSlotGuideFilename("strip-3"),
+    "bidikin-strip-3-slot-guide.png"
   );
   assert.equal(
     buildSlotGuideFilename("strip-4"),
-    "jepretin-strip-slot-guide.png"
+    "bidikin-strip-slot-guide.png"
   );
 
   const stubProvider = createNotConfiguredShareProvider();
@@ -440,4 +468,43 @@ test("stopMediaStream safely stops all tracks on cleanup even if one throws", ()
   assert.equal(stoppedA, 1);
   assert.equal(stoppedB, 1);
 });
+
+test("encodeAnimatedGif produces valid GIF89a header, Netscape loop block, and trailer", () => {
+  assert.throws(() => encodeAnimatedGif([]), /At least one frame/);
+
+  const w = 16;
+  const h = 16;
+  const frameA = new Uint8ClampedArray(w * h * 4);
+  const frameB = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0; i < w * h * 4; i += 4) {
+    frameA[i] = 247;
+    frameA[i + 1] = 246;
+    frameA[i + 2] = 242;
+    frameA[i + 3] = 255;
+
+    frameB[i] = 217;
+    frameB[i + 1] = 72;
+    frameB[i + 2] = 38;
+    frameB[i + 3] = 255;
+  }
+
+  const bytes = encodeAnimatedGif([
+    { width: w, height: h, rgba: frameA, delayCs: 50 },
+    { width: w, height: h, rgba: frameB, delayCs: 120 },
+  ]);
+
+  const header = String.fromCharCode(...bytes.slice(0, 6));
+  assert.equal(header, "GIF89a");
+  assert.equal(bytes[bytes.length - 1], 0x3b);
+  assert.ok(Buffer.from(bytes).includes("NETSCAPE2.0"));
+});
+
+test("loadPhotoFromFile rejects non-image uploads cleanly", async () => {
+  const textFile = new File(["hello"], "notes.txt", { type: "text/plain" });
+  await assert.rejects(
+    () => loadPhotoFromFile(textFile, 0),
+    /not a supported image file/
+  );
+});
+
 

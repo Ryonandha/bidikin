@@ -45,16 +45,14 @@ export interface ExportResult {
 }
 
 function getLayoutFilenameSlug(templateId: TemplateId): string {
+  if (templateId === "strip-3") return "strip-3";
   if (templateId === "strip-4") return "strip";
   if (templateId === "grid-2x2") return "postcard";
   return templateId;
 }
 
-export function buildDefaultFilename(
-  templateId: TemplateId = "strip-4",
-  date: Date = new Date()
-): string {
-  const stamp = [
+function formatFilenameTimestamp(date: Date): string {
+  return [
     date.getFullYear(),
     String(date.getMonth() + 1).padStart(2, "0"),
     String(date.getDate()).padStart(2, "0"),
@@ -62,13 +60,31 @@ export function buildDefaultFilename(
     String(date.getHours()).padStart(2, "0"),
     String(date.getMinutes()).padStart(2, "0"),
   ].join("");
-  const slug = getLayoutFilenameSlug(templateId);
-  return `jepretin-${slug}-${stamp}.png`;
 }
 
-export function buildSlotGuideFilename(templateId: TemplateId = "strip-4"): string {
+export function buildDefaultFilename(
+  templateId: TemplateId = "strip-4",
+  date: Date = new Date()
+): string {
+  const stamp = formatFilenameTimestamp(date);
   const slug = getLayoutFilenameSlug(templateId);
-  return `jepretin-${slug}-slot-guide.png`;
+  return `bidikin-${slug}-${stamp}.png`;
+}
+
+export function buildAnimatedGifFilename(
+  templateId: TemplateId = "strip-4",
+  date: Date = new Date()
+): string {
+  const stamp = formatFilenameTimestamp(date);
+  const slug = getLayoutFilenameSlug(templateId);
+  return `bidikin-${slug}-${stamp}.gif`;
+}
+
+export function buildSlotGuideFilename(
+  templateId: TemplateId = "strip-4"
+): string {
+  const slug = getLayoutFilenameSlug(templateId);
+  return `bidikin-${slug}-slot-guide.png`;
 }
 
 export function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
@@ -163,6 +179,49 @@ export async function exportStrip(
     height: canvas.height,
     shareResult,
   };
+}
+
+export function canNativeShareFiles(): boolean {
+  if (typeof navigator === "undefined" || typeof File === "undefined") {
+    return false;
+  }
+  if (typeof navigator.share !== "function") return false;
+  if (typeof navigator.canShare !== "function") return true;
+
+  try {
+    const probeFile = new File([new Uint8Array([1])], "bidikin.png", {
+      type: "image/png",
+    });
+    return navigator.canShare({ files: [probeFile] });
+  } catch {
+    return false;
+  }
+}
+
+export async function shareStripPng(
+  canvas: HTMLCanvasElement,
+  options: { templateId?: TemplateId; title?: string } = {}
+): Promise<"shared" | "cancelled" | "unsupported"> {
+  if (!canNativeShareFiles()) {
+    return "unsupported";
+  }
+
+  const filename = buildDefaultFilename(options.templateId ?? "strip-4");
+  const blob = await canvasToPngBlob(canvas);
+  const file = new File([blob], filename, { type: "image/png" });
+
+  try {
+    await navigator.share({
+      files: [file],
+      title: options.title ?? "Bidikin Photostrip",
+    });
+    return "shared";
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      return "cancelled";
+    }
+    throw err;
+  }
 }
 
 /**

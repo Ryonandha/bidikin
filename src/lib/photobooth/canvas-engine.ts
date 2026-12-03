@@ -1,4 +1,5 @@
 import { applyFilterToImageData } from "./filters";
+import { encodeAnimatedGif, type GifFrameInput } from "./gif-encoder";
 import { getFrameTheme, resolveThemeOverlayUrl } from "./templates";
 import type {
   CapturedPhoto,
@@ -108,6 +109,36 @@ export function drawImageCover(
   );
 }
 
+function buildCapturedPhotoFromCanvas(
+  canvas: HTMLCanvasElement,
+  slotIndex: number,
+  mirrored: boolean
+): CapturedPhoto {
+  const { width, height } = canvas;
+  const thumbCanvas = document.createElement("canvas");
+  const thumbTargetWidth = 320;
+  const thumbTargetHeight = Math.max(
+    180,
+    Math.round((height / width) * thumbTargetWidth)
+  );
+  thumbCanvas.width = thumbTargetWidth;
+  thumbCanvas.height = thumbTargetHeight;
+  const thumbCtx = thumbCanvas.getContext("2d");
+  if (thumbCtx) {
+    thumbCtx.drawImage(canvas, 0, 0, thumbTargetWidth, thumbTargetHeight);
+  }
+
+  return {
+    slotIndex,
+    source: canvas,
+    thumbnailUrl: thumbCanvas.toDataURL("image/jpeg", 0.88),
+    width,
+    height,
+    mirrored,
+    capturedAt: Date.now(),
+  };
+}
+
 /**
  * Captures the current video frame into an offscreen canvas with the exact
  * mirror orientation shown in the live viewfinder.
@@ -140,29 +171,59 @@ export function captureVideoFrame(
   ctx.drawImage(video, 0, 0, width, height);
   ctx.restore();
 
-  // Lightweight thumbnail for slot preview pills and retake cards
-  const thumbCanvas = document.createElement("canvas");
-  const thumbTargetWidth = 320;
-  const thumbTargetHeight = Math.max(
-    180,
-    Math.round((height / width) * thumbTargetWidth)
-  );
-  thumbCanvas.width = thumbTargetWidth;
-  thumbCanvas.height = thumbTargetHeight;
-  const thumbCtx = thumbCanvas.getContext("2d");
-  if (thumbCtx) {
-    thumbCtx.drawImage(canvas, 0, 0, thumbTargetWidth, thumbTargetHeight);
+  return buildCapturedPhotoFromCanvas(canvas, options.slotIndex, options.mirrored);
+}
+
+/**
+ * Loads an image File from the user's device gallery into a CapturedPhoto
+ * normalized to at most 2400px on its longest edge so high-MP phone photos
+ * remain fast while preserving crisp strip export quality.
+ */
+export async function loadPhotoFromFile(
+  file: File,
+  slotIndex: number
+): Promise<CapturedPhoto> {
+  if (!file.type.startsWith("image/")) {
+    throw new Error(`"${file.name}" is not a supported image file.`);
   }
 
-  return {
-    slotIndex: options.slotIndex,
-    source: canvas,
-    thumbnailUrl: thumbCanvas.toDataURL("image/jpeg", 0.88),
-    width,
-    height,
-    mirrored: options.mirrored,
-    capturedAt: Date.now(),
-  };
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () =>
+        reject(new Error(`Unable to decode "${file.name}" as an image.`));
+      el.src = objectUrl;
+    });
+
+    const natW = img.naturalWidth;
+    const natH = img.naturalHeight;
+    if (!natW || !natH) {
+      throw new Error(`"${file.name}" has invalid dimensions.`);
+    }
+
+    const maxEdge = 2400;
+    const scale = Math.min(1, maxEdge / Math.max(natW, natH));
+    const width = Math.max(1, Math.round(natW * scale));
+    const height = Math.max(1, Math.round(natH * scale));
+
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      throw new Error("Unable to initialize canvas context for uploaded photo.");
+    }
+
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(img, 0, 0, width, height);
+
+    return buildCapturedPhotoFromCanvas(canvas, slotIndex, false);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 }
 
 export function clearOverlayCache(src?: string): void {
@@ -450,7 +511,7 @@ function drawFilm35mmForeground(
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
   ctx.fillText(
-    "JEPRETIN 400",
+    "BIDIKIN 400",
     Math.round(template.slots[0].x * scale),
     Math.round(26 * scale)
   );
@@ -540,7 +601,7 @@ function drawVectorBarcode(
   height: number,
   color: string
 ): void {
-  // Deterministic Code-128 style bar pattern encoding "JEPRETIN-04"
+  // Deterministic Code-128 style bar pattern encoding "BIDIKIN-04"
   const weights = [
     2, 1, 1, 2, 3, 1, 1, 2, 2, 1, 3, 1, 1, 1, 2, 2, 1, 2, 1, 3, 1, 2, 2, 1, 1,
     2, 3, 1, 2, 1, 1, 2, 1, 1, 3, 2, 1, 2, 1, 2, 2, 1, 3, 1, 1, 2, 2, 1, 1, 3,
@@ -580,7 +641,7 @@ function drawThermalReceiptForeground(
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.fillText(
-    "*** JEPRETIN THERMAL STUDIO ***",
+    "*** BIDIKIN THERMAL STUDIO ***",
     footerX + footerW / 2,
     Math.round(30 * scale)
   );
@@ -609,10 +670,12 @@ function drawThermalReceiptForeground(
   ctx.fillStyle = "#1A1A1D";
   ctx.textBaseline = "middle";
 
+  const frameLabel = `${String(template.slotCount).padStart(2, "0")} FRAMES`;
+
   if (isPostcard) {
     ctx.textAlign = "left";
     ctx.fillText(
-      "ITEM: 04 FRAMES   QTY: 01",
+      `ITEM: ${frameLabel}   QTY: 01`,
       footerX,
       footerY + Math.round(58 * scale)
     );
@@ -630,7 +693,7 @@ function drawThermalReceiptForeground(
   } else {
     const lineY = footerY + Math.round(50 * scale);
     ctx.textAlign = "left";
-    ctx.fillText("ITEM: 04 FRAMES", footerX, lineY);
+    ctx.fillText(`ITEM: ${frameLabel}`, footerX, lineY);
     ctx.textAlign = "right";
     ctx.fillText("QTY: 01 STRIP", footerX + footerW, lineY);
 
@@ -760,12 +823,13 @@ function drawFooterTypography(
       );
 
       if (showDateStamp) {
+        const expLabel = `${String(template.slotCount).padStart(2, "0")} EXP`;
         ctx.fillStyle = mutedTextColor;
         ctx.font = `500 ${Math.max(10, Math.round(28 * scale))}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
         ctx.textAlign = "right";
         ctx.textBaseline = "middle";
         ctx.fillText(
-          `${dateString} · 04 EXP`,
+          `${dateString} · ${expLabel}`,
           footerX + footerW - padInset,
           centerY
         );
@@ -1049,6 +1113,65 @@ export async function renderPhotostripAsync(
 }
 
 /**
+ * Renders a sequential frame-reveal animated GIF of the complete photostrip
+ * using the active frame design, filter, film grain, and caption.
+ */
+export async function generateAnimatedStripGifBlob(
+  options: StripRenderOptions
+): Promise<Blob> {
+  const gifScale = options.template.id === "grid-2x2" ? 0.36 : 0.34;
+  const frameCanvas = document.createElement("canvas");
+  const gifFrames: GifFrameInput[] = [];
+  const totalSlots = options.template.slotCount;
+
+  // Ensure any overlay is preloaded once before frame renders
+  const themeId = options.frameTheme ?? options.frameColor ?? "warm-paper";
+  const overlayUrl = resolveThemeOverlayUrl(
+    getFrameTheme(themeId),
+    options.template.id,
+    options.customOverlayUrl
+  );
+  if (overlayUrl) {
+    await ensureOverlayImage(overlayUrl);
+  }
+
+  for (let step = 0; step < totalSlots; step++) {
+    const partialPhotos = options.photos.map((photo, idx) =>
+      idx <= step ? photo : null
+    );
+
+    renderPhotostrip(frameCanvas, {
+      ...options,
+      photos: partialPhotos,
+      scale: gifScale,
+    });
+
+    const ctx = frameCanvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) {
+      throw new Error("Unable to read frame pixels for GIF encoding.");
+    }
+
+    const imgData = ctx.getImageData(
+      0,
+      0,
+      frameCanvas.width,
+      frameCanvas.height
+    );
+    gifFrames.push({
+      width: frameCanvas.width,
+      height: frameCanvas.height,
+      rgba: imgData.data,
+      delayCs: step === totalSlots - 1 ? 150 : 55,
+    });
+  }
+
+  const gifBytes = encodeAnimatedGif(gifFrames, { loopCount: 0 });
+  const normalizedBytes = new Uint8Array(gifBytes.byteLength);
+  normalizedBytes.set(gifBytes);
+  return new Blob([normalizedBytes], { type: "image/gif" });
+}
+
+/**
  * Generates a transparent PNG design guide with exact slot bounds and footer
  * safe zones outlined for Figma / Canva custom frame authoring.
  */
@@ -1078,7 +1201,7 @@ export function generateSlotGuideCanvas(
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.fillText(
-    `JEPRETIN SLOT GUIDE · ${template.id.toUpperCase()} · ${canvas.width}×${canvas.height} PX`,
+    `BIDIKIN SLOT GUIDE · ${template.id.toUpperCase()} · ${canvas.width}×${canvas.height} PX`,
     canvas.width / 2,
     34
   );

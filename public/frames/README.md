@@ -1,7 +1,7 @@
-# Custom Static Frame Overlays
+# Bidikin Custom Static Frame Overlays
 
-Place transparent PNG overlay templates here (matching exact canvas sizes):
+Place transparent PNG overlay templates here (matching exact Bidikin canvas sizes):
 - `strip-4`: `1200x3600` px transparent PNG
 - `grid-2x2`: `1800x2400` px transparent PNG
 
-Register themes in `src/lib/photobooth/templates.ts` via `registerFrameTheme()` with `kind: "overlay"` and `overlayByLayout`.
+Use **Download Slot Guide** inside Bidikin's Design tab to export a transparent guide (`bidikin-*-slot-guide.png`) for Figma or Canva, then register static themes in `src/lib/photobooth/templates.ts` via `registerFrameTheme()` with `kind: "overlay"` and `overlayByLayout`.

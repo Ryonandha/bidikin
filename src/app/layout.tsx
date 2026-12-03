@@ -13,9 +13,16 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Jepretin — Online Photobooth",
+  title: "Bidikin — Online Analog Photobooth",
   description:
     "Fast, tactile, zero-backend online photobooth with live film presets, custom photostrip designs, and high-resolution PNG export.",
+  openGraph: {
+    title: "Bidikin — Online Analog Photobooth",
+    description:
+      "Fast, tactile, zero-backend online photobooth with live film presets, custom photostrip designs, and high-resolution PNG export.",
+    type: "website",
+    siteName: "Bidikin",
+  },
 };
 
 export default function RootLayout({

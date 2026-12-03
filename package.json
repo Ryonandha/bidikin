@@ -1,12 +1,13 @@
 {
-  "name": "jepretin",
+  "name": "bidikin",
   "version": "0.1.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test": "node tests/run-tests.mjs"
   },
   "dependencies": {
     "lucide-react": "^1.86.0",

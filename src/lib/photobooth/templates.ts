@@ -198,9 +198,33 @@ export function resolveThemeOverlayUrl(
 }
 
 const BASE_TEMPLATES: Record<string, PhotoboothTemplate> = {
+  "strip-3": {
+    id: "strip-3",
+    name: "1×3 Strip",
+    subtitle: "1200 × 2800 px",
+    dimensions: { width: 1200, height: 2800 },
+    padding: { top: 68, right: 72, bottom: 56, left: 72 },
+    slotCount: 3,
+    // Three 4:3 frames (1056 x 792) with 36px gaps, leaving a 284px footer
+    slots: [
+      { index: 0, x: 72, y: 68, width: 1056, height: 792, radius: 6 },
+      { index: 1, x: 72, y: 896, width: 1056, height: 792, radius: 6 },
+      { index: 2, x: 72, y: 1724, width: 1056, height: 792, radius: 6 },
+    ],
+    footer: {
+      x: 72,
+      y: 2516,
+      width: 1056,
+      height: 284,
+      alignment: "space-between",
+      showDateStamp: true,
+      showFrameCount: true,
+    },
+    defaultCaption: "BIDIKIN",
+  },
   "strip-4": {
     id: "strip-4",
-    name: "Classic 1×4 Strip",
+    name: "1×4 Strip",
     subtitle: "1200 × 3600 px",
     dimensions: { width: 1200, height: 3600 },
     padding: { top: 68, right: 72, bottom: 56, left: 72 },
@@ -221,7 +245,7 @@ const BASE_TEMPLATES: Record<string, PhotoboothTemplate> = {
       showDateStamp: true,
       showFrameCount: true,
     },
-    defaultCaption: "JEPRETIN",
+    defaultCaption: "BIDIKIN",
   },
   "grid-2x2": {
     id: "grid-2x2",
@@ -246,7 +270,7 @@ const BASE_TEMPLATES: Record<string, PhotoboothTemplate> = {
       showDateStamp: true,
       showFrameCount: true,
     },
-    defaultCaption: "JEPRETIN",
+    defaultCaption: "BIDIKIN",
   },
 };
 

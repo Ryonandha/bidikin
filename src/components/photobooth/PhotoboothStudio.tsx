@@ -126,6 +126,29 @@ export function PhotoboothStudio() {
     setCapturedTimestamp(new Date());
   }, [isCapturing, template.slotCount]);
 
+  const handleSwapPhotos = useCallback(
+    (indexA: number, indexB: number) => {
+      if (isCapturing) return;
+      setPhotos((prev) => {
+        if (
+          indexA < 0 ||
+          indexB < 0 ||
+          indexA >= prev.length ||
+          indexB >= prev.length ||
+          indexA === indexB
+        ) {
+          return prev;
+        }
+        const next = [...prev];
+        const temp = next[indexA];
+        next[indexA] = next[indexB];
+        next[indexB] = temp;
+        return next;
+      });
+    },
+    [isCapturing]
+  );
+
   const hasAnyPhotos = photos.some(Boolean);
 
   return (
@@ -139,7 +162,7 @@ export function PhotoboothStudio() {
             </div>
             <div>
               <h1 className="text-sm font-semibold tracking-tight text-[#18181B]">
-                Jepretin
+                Bidikin
               </h1>
               <p className="font-mono text-[10px] tracking-wider text-[#6B6B70] uppercase">
                 ONLINE PHOTOBOOTH · CLIENT-SIDE
@@ -205,6 +228,7 @@ export function PhotoboothStudio() {
             onFilterChange={setFilterId}
             photos={photos}
             onPhotoCaptured={handlePhotoCaptured}
+            onSwapPhotos={handleSwapPhotos}
             onResetSession={handleResetSession}
             onCapturingChange={setIsCapturing}
           />

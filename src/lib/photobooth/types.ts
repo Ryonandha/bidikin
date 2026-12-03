@@ -1,4 +1,4 @@
-export type TemplateId = "strip-4" | "grid-2x2" | (string & {});
+export type TemplateId = "strip-3" | "strip-4" | "grid-2x2" | (string & {});
 
 export type FrameThemeKind = "solid" | "graphic" | "overlay";
 
