@@ -18,6 +18,7 @@ const VALID_LAYOUT_IDS = new Set<GalleryLayoutId>([
   "grid-2x2",
   "polaroid",
   "boomerang",
+  "cinemagraph",
 ]);
 
 const memoryFallbackStore = new Map<string, GalleryItem>();
@@ -214,6 +215,8 @@ export function getGalleryLayoutBadge(layoutId: GalleryLayoutId): string {
       return "POLAROID";
     case "boomerang":
       return "BOOMERANG";
+    case "cinemagraph":
+      return "CINEMAGRAPH";
   }
 }
 

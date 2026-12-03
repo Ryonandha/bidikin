@@ -11,6 +11,7 @@ import React, {
 import { BoomerangStudio } from "./BoomerangStudio";
 import { CameraStage } from "./CameraStage";
 import { CandidContactSheetModal } from "./CandidContactSheetModal";
+import { CinemagraphStudio } from "./CinemagraphStudio";
 import { GalleryStage } from "./GalleryStage";
 import { LandingStage } from "./LandingStage";
 import { SettingsDrawer } from "./SettingsDrawer";
@@ -22,6 +23,7 @@ import {
 import {
   blobToDataUrl,
   BOOMERANG_SIZE,
+  CINEMAGRAPH_SIZE,
   clearGalleryItems,
   clearOverlayCache,
   createCanvasThumbnailDataUrl,
@@ -46,6 +48,9 @@ import {
   type CandidPhoto,
   type CapturedPhoto,
   type CaptureModeId,
+  type CinemagraphBorderStyle,
+  type CinemagraphFrame,
+  type CinemagraphLoopMode,
   type FilterId,
   type FrameThemeId,
   type GalleryItem,
@@ -103,6 +108,9 @@ export function PhotoboothStudio() {
   );
   const [candidPhotos, setCandidPhotos] = useState<CandidPhoto[]>([]);
   const [boomerangFrames, setBoomerangFrames] = useState<BoomerangFrame[]>([]);
+  const [cinemagraphFrames, setCinemagraphFrames] = useState<CinemagraphFrame[]>(
+    []
+  );
   const [galleryItems, setGalleryItems] = useState<GalleryItem[]>([]);
   const [galleryToast, setGalleryToast] = useState<string | null>(null);
 
@@ -120,6 +128,7 @@ export function PhotoboothStudio() {
   const stripGifSavedOnceRef = useRef<boolean>(false);
   const boomerangGalleryIdRef = useRef<string>("");
   const boomerangSavedOnceRef = useRef<boolean>(false);
+  const cinemagraphGalleryIdRef = useRef<string>("");
   const toastTimerRef = useRef<number | null>(null);
   const photoBufferRef = useRef(photoBuffer);
   const settingsRef = useRef(settings);
@@ -234,7 +243,7 @@ export function PhotoboothStudio() {
     (nextMode: CaptureModeId) => {
       if (isCapturing) return;
       setCaptureMode(nextMode);
-      if (nextMode !== "boomerang") {
+      if (nextMode !== "boomerang" && nextMode !== "cinemagraph") {
         setTemplateId(nextMode);
       }
       setRetakeTargetSlot(null);
@@ -325,6 +334,13 @@ export function PhotoboothStudio() {
     setStage("boomerang");
   }, []);
 
+  const handleCinemagraphComplete = useCallback((frames: CinemagraphFrame[]) => {
+    setCinemagraphFrames(frames);
+    setCapturedTimestamp(new Date());
+    cinemagraphGalleryIdRef.current = createGalleryItemId();
+    setStage("cinemagraph");
+  }, []);
+
   const handleLandingGalleryUpload = useCallback(
     async (files: File[]) => {
       let nextBuffer = createEmptyPhotoBuffer();
@@ -345,7 +361,7 @@ export function PhotoboothStudio() {
       stripGifGalleryIdRef.current = createGalleryItemId();
       stripGifSavedOnceRef.current = false;
 
-      if (captureMode === "boomerang") {
+      if (captureMode === "boomerang" || captureMode === "cinemagraph") {
         setCaptureMode(templateId);
       }
 
@@ -461,35 +477,78 @@ export function PhotoboothStudio() {
     ]
   );
 
-  const handleSaveBoomerangToGallery = useCallback(
-    async (gifBlob: Blob, borderStyle: BoomerangBorderStyle) => {
-      if (!boomerangGalleryIdRef.current) {
-        boomerangGalleryIdRef.current = createGalleryItemId();
+  const upsertSquareGifToGallery = useCallback(
+    async (params: {
+      idRef: React.MutableRefObject<string>;
+      gifBlob: Blob;
+      layoutId: "boomerang" | "cinemagraph";
+      caption: string;
+      themeId: string;
+      size: number;
+    }) => {
+      if (!params.idRef.current) {
+        params.idRef.current = createGalleryItemId();
       }
-      const dataUrl = await blobToDataUrl(gifBlob);
+      const dataUrl = await blobToDataUrl(params.gifBlob);
       const item: GalleryItem = {
-        id: boomerangGalleryIdRef.current,
+        id: params.idRef.current,
         createdAt: (sessionTimestamp ?? new Date()).toISOString(),
-        layoutId: "boomerang",
+        layoutId: params.layoutId,
         mimeType: "image/gif",
-        caption: "BOOMERANG",
-        themeId: borderStyle,
+        caption: params.caption,
+        themeId: params.themeId,
         dataUrl,
         thumbnailDataUrl: dataUrl,
-        width: BOOMERANG_SIZE,
-        height: BOOMERANG_SIZE,
+        width: params.size,
+        height: params.size,
       };
 
       await saveGalleryItem(item);
       const updated = await listGalleryItems();
       setGalleryItems(updated);
+    },
+    [sessionTimestamp]
+  );
+
+  const handleSaveBoomerangToGallery = useCallback(
+    async (gifBlob: Blob, borderStyle: BoomerangBorderStyle) => {
+      await upsertSquareGifToGallery({
+        idRef: boomerangGalleryIdRef,
+        gifBlob,
+        layoutId: "boomerang",
+        caption: "BOOMERANG",
+        themeId: borderStyle,
+        size: BOOMERANG_SIZE,
+      });
 
       if (!boomerangSavedOnceRef.current) {
         boomerangSavedOnceRef.current = true;
         showSavedToast("Tersimpan di Galeri");
       }
     },
-    [sessionTimestamp, showSavedToast]
+    [showSavedToast, upsertSquareGifToGallery]
+  );
+
+  const handleSaveCinemagraphToGallery = useCallback(
+    async (
+      gifBlob: Blob,
+      options: {
+        borderStyle: CinemagraphBorderStyle;
+        loopMode: CinemagraphLoopMode;
+      }
+    ) => {
+      await upsertSquareGifToGallery({
+        idRef: cinemagraphGalleryIdRef,
+        gifBlob,
+        layoutId: "cinemagraph",
+        caption: "CINEMAGRAPH",
+        themeId: `${options.borderStyle}:${options.loopMode}`,
+        size: CINEMAGRAPH_SIZE,
+      });
+
+      showSavedToast("Tersimpan di Galeri");
+    },
+    [showSavedToast, upsertSquareGifToGallery]
   );
 
   const handleDeleteGalleryItems = useCallback(async (ids: string[]) => {
@@ -547,6 +606,7 @@ export function PhotoboothStudio() {
           onCandidCaptured={handleCandidCaptured}
           onStripCaptureComplete={handleStripCaptureComplete}
           onBoomerangComplete={handleBoomerangComplete}
+          onCinemagraphComplete={handleCinemagraphComplete}
           onResetSession={handleResetSession}
           onCapturingChange={setIsCapturing}
           retakeTargetSlot={retakeTargetSlot}
@@ -612,6 +672,24 @@ export function PhotoboothStudio() {
           }}
           onOpenGallery={() => openGalleryFrom("boomerang")}
           onSaveBoomerangToGallery={handleSaveBoomerangToGallery}
+        />
+      )}
+
+      {stage === "cinemagraph" && (
+        <CinemagraphStudio
+          frames={cinemagraphFrames}
+          sessionTimestamp={sessionTimestamp}
+          galleryToast={galleryToast}
+          onRetakeCinemagraph={() => {
+            setCaptureMode("cinemagraph");
+            setStage("booth");
+          }}
+          onBackToBooth={() => {
+            setCaptureMode("cinemagraph");
+            setStage("booth");
+          }}
+          onOpenGallery={() => openGalleryFrom("cinemagraph")}
+          onSaveCinemagraphToGallery={handleSaveCinemagraphToGallery}
         />
       )}
 

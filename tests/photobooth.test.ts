@@ -32,6 +32,7 @@ import {
 import {
   buildAnimatedGifFilename,
   buildBoomerangGifFilename,
+  buildCinemagraphFilename,
   buildDefaultFilename,
   buildSlotGuideFilename,
   createNotConfiguredShareProvider,
@@ -40,8 +41,15 @@ import {
 } from "../src/lib/photobooth/export-service";
 import { buildPingPongSequence } from "../src/lib/photobooth/boomerang";
 import {
+  buildCinemagraphSequence,
+  CINEMAGRAPH_FORWARD_DELAY_CS,
+  CINEMAGRAPH_PING_PONG_DELAY_CS,
+  hasPaintedMask,
+} from "../src/lib/photobooth/cinemagraph";
+import {
   buildGalleryBackupFilename,
   formatRelativeTimeId,
+  getGalleryLayoutBadge,
   mergeGalleryItems,
   parseGalleryBackup,
   serializeGalleryBackup,
@@ -940,6 +948,74 @@ test("canAnimateStripGif and planStripGifSequence support Live Motion, mixed slo
   assert.equal(gifRenderOpts.filmGrain, false);
   assert.equal(gifRenderOpts.scale, 0.34);
 });
+
+test("buildCinemagraphSequence, hasPaintedMask, buildCinemagraphFilename, and gallery cinemagraph layout work cleanly", () => {
+  // 1. Ping-pong sequence: [0..9, 8..1] (18 frames at 10cs)
+  const pingPong = buildCinemagraphSequence(10, "ping-pong");
+  assert.equal(pingPong.length, 18);
+  assert.deepEqual(
+    pingPong.map((s) => s.frameIndex),
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 8, 7, 6, 5, 4, 3, 2, 1]
+  );
+  assert.equal(
+    pingPong.every((s) => s.delayCs === CINEMAGRAPH_PING_PONG_DELAY_CS),
+    true
+  );
+
+  // 2. Forward sequence: [0..9] (10 frames at 12cs)
+  const forward = buildCinemagraphSequence(10, "forward");
+  assert.equal(forward.length, 10);
+  assert.deepEqual(
+    forward.map((s) => s.frameIndex),
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+  );
+  assert.equal(
+    forward.every((s) => s.delayCs === CINEMAGRAPH_FORWARD_DELAY_CS),
+    true
+  );
+  assert.deepEqual(buildCinemagraphSequence(0, "ping-pong"), []);
+
+  // 3. hasPaintedMask detects empty vs painted RGBA buffers
+  const emptyRgba = new Uint8ClampedArray(4 * 10);
+  assert.equal(hasPaintedMask(emptyRgba), false);
+
+  const subtleNoiseRgba = new Uint8ClampedArray(4 * 10);
+  subtleNoiseRgba[3] = 2; // Below default threshold 8
+  assert.equal(hasPaintedMask(subtleNoiseRgba), false);
+
+  const paintedRgba = new Uint8ClampedArray(4 * 10);
+  paintedRgba[7] = 180; // Pixel 1 alpha >= 8
+  assert.equal(hasPaintedMask(paintedRgba), true);
+
+  // 4. Cinemagraph filename format
+  const sampleDate = new Date(2026, 11, 3, 18, 30);
+  const filename = buildCinemagraphFilename(sampleDate);
+  assert.equal(filename, "bidikin-cinemagraph-20261203-1830.gif");
+  assert.match(filename, /^bidikin-cinemagraph-.*\.gif$/);
+
+  // 5. Gallery backup serializer & validator support 'cinemagraph' layout
+  const cinemaItem: GalleryItem = {
+    id: "cinema-1",
+    createdAt: "2026-12-03T18:30:00.000Z",
+    layoutId: "cinemagraph",
+    mimeType: "image/gif",
+    caption: "CINEMAGRAPH",
+    themeId: "warm-paper:ping-pong",
+    dataUrl: "data:image/gif;base64,R0lGODlh",
+    thumbnailDataUrl: "data:image/gif;base64,R0lGODlh",
+    width: 540,
+    height: 540,
+  };
+  assert.equal(getGalleryLayoutBadge("cinemagraph"), "CINEMAGRAPH");
+
+  const json = serializeGalleryBackup([cinemaItem], new Date("2026-12-03T18:31:00Z"));
+  const parsed = parseGalleryBackup(json);
+  assert.equal(parsed.skippedInvalid, 0);
+  assert.equal(parsed.items.length, 1);
+  assert.equal(parsed.items[0]?.layoutId, "cinemagraph");
+  assert.equal(parsed.items[0]?.mimeType, "image/gif");
+});
+
 
 
 

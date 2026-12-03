@@ -312,8 +312,8 @@ export function GalleryStage({
                 Belum ada kenangan tersimpan
               </h2>
               <p className="max-w-sm text-xs text-[var(--studio-muted)]">
-                Setiap photostrip, Polaroid, dan Boomerang yang selesai diambil
-                akan otomatis tersimpan di galeri lokal browser ini.
+                Setiap photostrip, Polaroid, Boomerang, dan Cinemagraph yang
+                selesai dibuat akan tersimpan di galeri lokal browser ini.
               </p>
             </div>
             <button

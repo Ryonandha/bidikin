@@ -4,6 +4,7 @@ export * from "./filters";
 export * from "./sound";
 export * from "./gif-encoder";
 export * from "./boomerang";
+export * from "./cinemagraph";
 export * from "./canvas-engine";
 export * from "./export-service";
 export * from "./session-buffer";

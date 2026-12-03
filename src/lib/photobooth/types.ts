@@ -5,13 +5,14 @@ export type TemplateId =
   | "polaroid"
   | (string & {});
 
-export type CaptureModeId = TemplateId | "boomerang";
+export type CaptureModeId = TemplateId | "boomerang" | "cinemagraph";
 
 export type StudioStage =
   | "landing"
   | "booth"
   | "studio"
   | "boomerang"
+  | "cinemagraph"
   | "gallery";
 
 export type FrameThemeKind = "solid" | "graphic" | "overlay";
@@ -44,6 +45,13 @@ export type BoomerangBorderStyle =
   | "paper-white"
   | "charcoal-black"
   | "borderless";
+
+export type CinemagraphLoopMode = "ping-pong" | "forward";
+
+export type CinemagraphBorderStyle =
+  | "borderless"
+  | "warm-paper"
+  | "charcoal";
 
 export interface CameraSettings {
   countdownSeconds: 3 | 5;
@@ -166,12 +174,15 @@ export interface BoomerangFrame {
   capturedAt: number;
 }
 
+export type CinemagraphFrame = BoomerangFrame;
+
 export type GalleryLayoutId =
   | "strip-3"
   | "strip-4"
   | "grid-2x2"
   | "polaroid"
-  | "boomerang";
+  | "boomerang"
+  | "cinemagraph";
 
 export interface GalleryItem {
   id: string;

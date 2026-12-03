@@ -4,6 +4,7 @@ import { encodeAnimatedGif, type GifFrameInput } from "./gif-encoder";
 import type {
   BoomerangBorderStyle,
   BoomerangFrame,
+  CinemagraphBorderStyle,
   FilterId,
 } from "./types";
 
@@ -80,20 +81,32 @@ export function captureBoomerangSquareFrame(
   };
 }
 
-function renderStyledBoomerangFrame(
+export type SquareStudioBorderStyle =
+  | BoomerangBorderStyle
+  | CinemagraphBorderStyle;
+
+/**
+ * Renders any 540x540 square canvas into a styled studio frame with subtle
+ * BIDIKIN corner stamp + timestamp and captures its RGBA pixel buffer for GIF encoding.
+ */
+export function renderStyledSquareFrame(
   sourceCanvas: HTMLCanvasElement,
-  borderStyle: BoomerangBorderStyle,
-  timestampLabel: string
+  borderStyle: SquareStudioBorderStyle,
+  timestampLabel: string,
+  delayCs: number = BOOMERANG_FRAME_DELAY_CS,
+  outCanvas?: HTMLCanvasElement
 ): GifFrameInput {
   const size = BOOMERANG_SIZE;
-  const out = document.createElement("canvas");
-  out.width = size;
-  out.height = size;
+  const out = outCanvas ?? document.createElement("canvas");
+  if (out.width !== size) out.width = size;
+  if (out.height !== size) out.height = size;
 
   const ctx = out.getContext("2d", { willReadFrequently: true });
   if (!ctx) {
-    throw new Error("Gagal membuat canvas frame Boomerang.");
+    throw new Error("Gagal membuat canvas frame GIF.");
   }
+
+  ctx.globalCompositeOperation = "source-over";
 
   if (borderStyle === "borderless") {
     ctx.drawImage(sourceCanvas, 0, 0, size, size);
@@ -118,7 +131,8 @@ function renderStyledBoomerangFrame(
     ctx.fillText(text, boxX + boxW / 2, boxY + boxH / 2);
     ctx.restore();
   } else {
-    const isDark = borderStyle === "charcoal-black";
+    const isDark =
+      borderStyle === "charcoal-black" || borderStyle === "charcoal";
     const bgColor = isDark ? "#18181B" : "#F5F2EA";
     const borderColor = isDark ? "#2E2E33" : "#DFDBD0";
     const textColor = isDark ? "#A1A1AA" : "#6B6860";
@@ -159,7 +173,7 @@ function renderStyledBoomerangFrame(
     width: size,
     height: size,
     rgba: imgData.data,
-    delayCs: BOOMERANG_FRAME_DELAY_CS,
+    delayCs,
   };
 }
 
@@ -178,10 +192,11 @@ export function createBoomerangGifBlob(
     if (!renderedByIndex.has(frame.index)) {
       renderedByIndex.set(
         frame.index,
-        renderStyledBoomerangFrame(
+        renderStyledSquareFrame(
           frame.canvas,
           options.borderStyle,
-          timestampLabel
+          timestampLabel,
+          BOOMERANG_FRAME_DELAY_CS
         )
       );
     }

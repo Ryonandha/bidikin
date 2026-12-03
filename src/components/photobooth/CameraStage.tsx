@@ -28,6 +28,8 @@ import {
   captureCandidDataUrl,
   captureMotionFrameDataUrl,
   captureVideoFrame,
+  CINEMAGRAPH_BURST_INTERVAL_MS,
+  CINEMAGRAPH_FRAME_COUNT,
   FILTER_PRESET_LIST,
   getFilterPreset,
   loadPhotoFromFile,
@@ -41,6 +43,7 @@ import {
   type CandidPhoto,
   type CapturedPhoto,
   type CaptureModeId,
+  type CinemagraphFrame,
   type FilterId,
   type PhotoboothTemplate,
 } from "@/lib/photobooth";
@@ -63,6 +66,7 @@ export interface CameraStageProps {
   onCandidCaptured: (candid: CandidPhoto) => void;
   onStripCaptureComplete: () => void;
   onBoomerangComplete: (frames: BoomerangFrame[]) => void;
+  onCinemagraphComplete: (frames: CinemagraphFrame[]) => void;
   onResetSession: () => void;
   onCapturingChange?: (isCapturing: boolean) => void;
   retakeTargetSlot?: number | null;
@@ -89,6 +93,7 @@ export function CameraStage({
   onCandidCaptured,
   onStripCaptureComplete,
   onBoomerangComplete,
+  onCinemagraphComplete,
   onResetSession,
   onCapturingChange,
   retakeTargetSlot = null,
@@ -263,90 +268,116 @@ export function CameraStage({
     [tryCaptureCandid, videoRef, waitMs]
   );
 
-  const runBoomerangSequence = useCallback(async () => {
-    if (status !== "ready") return;
+  const runSquareBurstSequence = useCallback(
+    async (burstMode: "boomerang" | "cinemagraph") => {
+      if (status !== "ready") return;
 
-    unlockAudio();
-    const runId = ++sequenceRunIdRef.current;
-    const isCancelled = () =>
-      !mountedRef.current || sequenceRunIdRef.current !== runId;
+      const isCinema = burstMode === "cinemagraph";
+      const totalFrames = isCinema
+        ? CINEMAGRAPH_FRAME_COUNT
+        : BOOMERANG_FRAME_COUNT;
+      const intervalMs = isCinema
+        ? CINEMAGRAPH_BURST_INTERVAL_MS
+        : BOOMERANG_BURST_INTERVAL_MS;
 
-    setCaptureError(null);
-    setBoomerangPreviewFrames([]);
-    setBoomerangProgress(0);
-    setCapturePhase("counting");
+      unlockAudio();
+      const runId = ++sequenceRunIdRef.current;
+      const isCancelled = () =>
+        !mountedRef.current || sequenceRunIdRef.current !== runId;
 
-    try {
-      const countdownOk = await runCountdownSteps(isCancelled, null);
-      if (!countdownOk) return;
+      setCaptureError(null);
+      setBoomerangPreviewFrames([]);
+      setBoomerangProgress(0);
+      setCapturePhase("counting");
 
-      const video = videoRef.current;
-      if (!video || !video.videoWidth || !video.videoHeight) {
-        throw new Error("Aliran video kamera tidak aktif.");
-      }
+      try {
+        const countdownOk = await runCountdownSteps(isCancelled, null);
+        if (!countdownOk) return;
 
-      setCountdownValue(null);
-      setCapturePhase("bursting");
+        const video = videoRef.current;
+        if (!video || !video.videoWidth || !video.videoHeight) {
+          throw new Error("Aliran video kamera tidak aktif.");
+        }
 
-      if (settingsRef.current.virtualFlash) {
-        setVirtualFlashActive(true);
-        await waitMs(120);
+        setCountdownValue(null);
+        setCapturePhase("bursting");
+
+        if (settingsRef.current.virtualFlash) {
+          setVirtualFlashActive(true);
+          await waitMs(120);
+          if (isCancelled()) return;
+        }
+
+        if (settingsRef.current.soundEnabled) {
+          playShutterClick();
+        }
+        if (settingsRef.current.hapticFeedback) {
+          triggerHapticFeedback(35);
+        }
+
+        const capturedBurst: BoomerangFrame[] = [];
+        for (let i = 0; i < totalFrames; i++) {
+          if (isCancelled()) return;
+          const frame = captureBoomerangSquareFrame(video, {
+            index: i,
+            mirrored: settingsRef.current.mirrorSelfie,
+            filterId: filterIdRef.current,
+          });
+          capturedBurst.push(frame);
+          setBoomerangProgress(i + 1);
+          setBoomerangPreviewFrames([...capturedBurst]);
+
+          if (i < totalFrames - 1) {
+            await waitMs(intervalMs);
+          }
+        }
+
         if (isCancelled()) return;
-      }
 
-      if (settingsRef.current.soundEnabled) {
-        playShutterClick();
-      }
-      if (settingsRef.current.hapticFeedback) {
-        triggerHapticFeedback(35);
-      }
+        setVirtualFlashActive(false);
+        if (settingsRef.current.soundEnabled) {
+          playShutterClick();
+        }
+        setFlashKey((prev) => prev + 1);
+        await waitMs(280);
 
-      const capturedBurst: BoomerangFrame[] = [];
-      for (let i = 0; i < BOOMERANG_FRAME_COUNT; i++) {
-        if (isCancelled()) return;
-        const frame = captureBoomerangSquareFrame(video, {
-          index: i,
-          mirrored: settingsRef.current.mirrorSelfie,
-          filterId: filterIdRef.current,
-        });
-        capturedBurst.push(frame);
-        setBoomerangProgress(i + 1);
-        setBoomerangPreviewFrames([...capturedBurst]);
-
-        if (i < BOOMERANG_FRAME_COUNT - 1) {
-          await waitMs(BOOMERANG_BURST_INTERVAL_MS);
+        if (!isCancelled()) {
+          setCapturePhase("idle");
+          setBoomerangProgress(0);
+          if (isCinema) {
+            onCinemagraphComplete(capturedBurst);
+          } else {
+            onBoomerangComplete(capturedBurst);
+          }
+        }
+      } catch (err) {
+        if (!isCancelled()) {
+          setCaptureError(
+            err instanceof Error
+              ? err.message
+              : isCinema
+                ? "Gagal merekam Cinemagraph."
+                : "Gagal merekam Boomerang."
+          );
+        }
+      } finally {
+        if (!isCancelled()) {
+          setCapturePhase("idle");
+          setCountdownValue(null);
+          setBoomerangProgress(0);
+          setVirtualFlashActive(false);
         }
       }
-
-      if (isCancelled()) return;
-
-      setVirtualFlashActive(false);
-      if (settingsRef.current.soundEnabled) {
-        playShutterClick();
-      }
-      setFlashKey((prev) => prev + 1);
-      await waitMs(280);
-
-      if (!isCancelled()) {
-        setCapturePhase("idle");
-        setBoomerangProgress(0);
-        onBoomerangComplete(capturedBurst);
-      }
-    } catch (err) {
-      if (!isCancelled()) {
-        setCaptureError(
-          err instanceof Error ? err.message : "Gagal merekam Boomerang."
-        );
-      }
-    } finally {
-      if (!isCancelled()) {
-        setCapturePhase("idle");
-        setCountdownValue(null);
-        setBoomerangProgress(0);
-        setVirtualFlashActive(false);
-      }
-    }
-  }, [onBoomerangComplete, runCountdownSteps, status, videoRef, waitMs]);
+    },
+    [
+      onBoomerangComplete,
+      onCinemagraphComplete,
+      runCountdownSteps,
+      status,
+      videoRef,
+      waitMs,
+    ]
+  );
 
   const runCaptureSequence = useCallback(
     async (
@@ -482,6 +513,11 @@ export function CameraStage({
   );
 
   const isBoomerangMode = captureMode === "boomerang";
+  const isCinemagraphMode = captureMode === "cinemagraph";
+  const isBurstMode = isBoomerangMode || isCinemagraphMode;
+  const burstTotalFrames = isCinemagraphMode
+    ? CINEMAGRAPH_FRAME_COUNT
+    : BOOMERANG_FRAME_COUNT;
   const visiblePhotos = photos.slice(0, template.slotCount);
   const capturedCount = visiblePhotos.filter(Boolean).length;
   const isSessionComplete = capturedCount >= template.slotCount;
@@ -500,7 +536,12 @@ export function CameraStage({
     if (status !== "ready") return;
 
     if (isBoomerangMode) {
-      void runBoomerangSequence();
+      void runSquareBurstSequence("boomerang");
+      return;
+    }
+
+    if (isCinemagraphMode) {
+      void runSquareBurstSequence("cinemagraph");
       return;
     }
 
@@ -535,12 +576,13 @@ export function CameraStage({
   }, [
     cancelSequence,
     isBoomerangMode,
+    isCinemagraphMode,
     isCapturing,
     isSessionComplete,
     onResetSession,
     retakeTargetSlot,
-    runBoomerangSequence,
     runCaptureSequence,
+    runSquareBurstSequence,
     status,
     template.slotCount,
     visiblePhotos,
@@ -548,10 +590,10 @@ export function CameraStage({
 
   const handleRetakeSlot = useCallback(
     (slotIndex: number) => {
-      if (isCapturing || status !== "ready" || isBoomerangMode) return;
+      if (isCapturing || status !== "ready" || isBurstMode) return;
       void runCaptureSequence([slotIndex], true, visiblePhotos);
     },
-    [isBoomerangMode, isCapturing, runCaptureSequence, status, visiblePhotos]
+    [isBurstMode, isCapturing, runCaptureSequence, status, visiblePhotos]
   );
 
   const handleFlipCamera = useCallback(async () => {
@@ -561,7 +603,7 @@ export function CameraStage({
   }, [facingMode, onUpdateSettings, toggleFacingMode]);
 
   const triggerGalleryUpload = (slotIndex: number | null) => {
-    if (isCapturing || isUploading || isBoomerangMode) return;
+    if (isCapturing || isUploading || isBurstMode) return;
     targetUploadSlotRef.current = slotIndex;
     galleryInputRef.current?.click();
   };
@@ -621,25 +663,27 @@ export function CameraStage({
     }
   };
 
-  const primarySlot = isBoomerangMode
+  const primarySlot = isBurstMode
     ? { width: 1, height: 1 }
     : (template.slots[0] ?? { width: 4, height: 3 });
   const slotAspectRatio = `${primarySlot.width} / ${primarySlot.height}`;
   const mobileMaxWidthExpr = `min(100%, calc(46dvh * ${primarySlot.width} / ${primarySlot.height}))`;
 
-  const displayCounter = isBoomerangMode
-    ? `${String(boomerangProgress).padStart(2, "0")} / ${String(BOOMERANG_FRAME_COUNT).padStart(2, "0")}`
+  const displayCounter = isBurstMode
+    ? `${String(boomerangProgress).padStart(2, "0")} / ${String(burstTotalFrames).padStart(2, "0")}`
     : activeSlotIndex !== null
       ? `${String(activeSlotIndex + 1).padStart(2, "0")} / ${String(template.slotCount).padStart(2, "0")}`
       : `${String(capturedCount).padStart(2, "0")} / ${String(template.slotCount).padStart(2, "0")}`;
 
   const shutterAriaLabel = isCapturing
     ? "Batalkan sesi foto"
-    : isBoomerangMode
-      ? "Tap buat Boomerang"
-      : retakeTargetSlot !== null
-        ? `Bidik ulang slot ${retakeTargetSlot + 1}`
-        : "Tap buat Bidik";
+    : isCinemagraphMode
+      ? "Tap buat Cinema"
+      : isBoomerangMode
+        ? "Tap buat Boomerang"
+        : retakeTargetSlot !== null
+          ? `Bidik ulang slot ${retakeTargetSlot + 1}`
+          : "Tap buat Bidik";
 
   return (
     <div className="no-print flex min-h-dvh flex-col bg-[var(--studio-bg)] text-[var(--studio-ink)]">
@@ -674,7 +718,7 @@ export function CameraStage({
             <span>Beranda</span>
           </button>
 
-          {/* Compact Mode Switcher (4 Layouts + Boomerang) */}
+          {/* Compact Mode Switcher (4 Layouts + Boomerang + Cinema) */}
           <div
             role="group"
             aria-label="Pilih mode atau layout foto"
@@ -712,10 +756,24 @@ export function CameraStage({
             >
               Boomerang
             </button>
+            <button
+              type="button"
+              disabled={isCapturing}
+              onClick={() => onCaptureModeChange("cinemagraph")}
+              aria-pressed={isCinemagraphMode}
+              title="Cinemagraph — Lukis Area Gerak"
+              className={`rounded-md px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors disabled:opacity-50 ${
+                isCinemagraphMode
+                  ? "bg-[var(--studio-elevated)] text-[var(--studio-ink)] shadow-[0_1px_2px_rgba(0,0,0,0.08)]"
+                  : "text-[var(--studio-muted)] hover:text-[var(--studio-ink)]"
+              }`}
+            >
+              Cinema
+            </button>
           </div>
 
           <div className="order-2 flex items-center gap-1.5 sm:order-3">
-            {!isBoomerangMode && capturedCount > 0 && !isCapturing && (
+            {!isBurstMode && capturedCount > 0 && !isCapturing && (
               <button
                 type="button"
                 onClick={onGoToStudio}
@@ -773,18 +831,20 @@ export function CameraStage({
                 </span>
                 <span className="text-xs text-[var(--studio-muted)]">
                   {capturePhase === "bursting"
-                    ? `Merekam burst ${String(boomerangProgress).padStart(2, "0")}/06…`
+                    ? `Merekam burst ${String(boomerangProgress).padStart(2, "0")}/${String(burstTotalFrames).padStart(2, "0")}…`
                     : isCapturing
                       ? isRetakeMode
                         ? `Bidik ulang ${String((activeSlotIndex ?? 0) + 1).padStart(2, "0")}`
                         : "Hitung mundur aktif"
-                      : isBoomerangMode
-                        ? "6 frame · 540×540"
-                        : retakeTargetSlot !== null
-                          ? `Siap ulang slot ${String(retakeTargetSlot + 1).padStart(2, "0")}`
-                          : status === "ready"
-                            ? `${settings.countdownSeconds}s timer`
-                            : "Kamera nonaktif"}
+                      : isCinemagraphMode
+                        ? "10 frame · 540×540"
+                        : isBoomerangMode
+                          ? "6 frame · 540×540"
+                          : retakeTargetSlot !== null
+                            ? `Siap ulang slot ${String(retakeTargetSlot + 1).padStart(2, "0")}`
+                            : status === "ready"
+                              ? `${settings.countdownSeconds}s timer`
+                              : "Kamera nonaktif"}
                 </span>
               </div>
 
@@ -828,6 +888,14 @@ export function CameraStage({
                 </button>
               </div>
             </div>
+
+            {/* Subtle Studio Tip in Cinemagraph Mode */}
+            {isCinemagraphMode && (
+              <p className="mb-2.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-well)] px-3 py-1.5 text-center text-[11px] font-medium text-[var(--studio-ink)]">
+                Tahan posisi kamera agar latar tetap diam, gerakkan satu bagian
+                saja.
+              </p>
+            )}
 
             {/* Optical Viewfinder Box */}
             <div className="flex flex-1 items-center justify-center rounded-lg border border-[var(--studio-border)] bg-[#141416] p-2 sm:p-3">
@@ -888,14 +956,16 @@ export function CameraStage({
                       {countdownValue}
                     </span>
                     <span className="mt-2 rounded border border-white/25 bg-[#18181B]/70 px-2.5 py-0.5 font-mono text-[11px] tracking-widest text-[#F7F6F2]">
-                      {isBoomerangMode
-                        ? "BOOMERANG · 6 FRAME"
-                        : `SLOT ${String((activeSlotIndex ?? 0) + 1).padStart(2, "0")} / ${String(template.slotCount).padStart(2, "0")}`}
+                      {isCinemagraphMode
+                        ? "CINEMAGRAPH · 10 FRAME"
+                        : isBoomerangMode
+                          ? "BOOMERANG · 6 FRAME"
+                          : `SLOT ${String((activeSlotIndex ?? 0) + 1).padStart(2, "0")} / ${String(template.slotCount).padStart(2, "0")}`}
                     </span>
                   </div>
                 )}
 
-                {/* Live Burst Indicator during Boomerang Recording */}
+                {/* Live Burst Indicator during Boomerang / Cinemagraph Recording */}
                 {capturePhase === "bursting" && (
                   <div
                     aria-live="polite"
@@ -905,7 +975,7 @@ export function CameraStage({
                       <span className="h-2 w-2 animate-pulse rounded-full bg-[#D94826]" />
                       <span>
                         REC {String(boomerangProgress).padStart(2, "0")}/
-                        {String(BOOMERANG_FRAME_COUNT).padStart(2, "0")}
+                        {String(burstTotalFrames).padStart(2, "0")}
                       </span>
                     </span>
                   </div>
@@ -957,7 +1027,7 @@ export function CameraStage({
                         <RefreshCw className="h-3.5 w-3.5" />
                         <span>Coba Lagi</span>
                       </button>
-                      {!isBoomerangMode && (
+                      {!isBurstMode && (
                         <button
                           type="button"
                           onClick={() => triggerGalleryUpload(null)}
@@ -990,18 +1060,26 @@ export function CameraStage({
           >
             <div className="mb-2 flex items-center justify-between lg:flex-col lg:items-start lg:gap-0.5">
               <span className="text-[11px] font-semibold tracking-wide uppercase">
-                {isBoomerangMode ? "Boomerang" : `Slot ${template.name}`}
+                {isCinemagraphMode
+                  ? "Cinema"
+                  : isBoomerangMode
+                    ? "Boomerang"
+                    : `Slot ${template.name}`}
               </span>
               <span className="font-mono text-[10px] text-[var(--studio-muted)]">
-                {isBoomerangMode
-                  ? `${boomerangProgress}/${BOOMERANG_FRAME_COUNT} burst`
+                {isBurstMode
+                  ? `${boomerangProgress}/${burstTotalFrames} burst`
                   : `${capturedCount}/${template.slotCount} terisi`}
               </span>
             </div>
 
-            {isBoomerangMode ? (
-              <div className="grid grid-cols-6 gap-1.5 lg:grid-cols-2">
-                {Array.from({ length: BOOMERANG_FRAME_COUNT }, (_, idx) => {
+            {isBurstMode ? (
+              <div
+                className={`grid gap-1.5 lg:grid-cols-2 ${
+                  isCinemagraphMode ? "grid-cols-5" : "grid-cols-6"
+                }`}
+              >
+                {Array.from({ length: burstTotalFrames }, (_, idx) => {
                   const frame = boomerangPreviewFrames[idx] ?? null;
                   const active = capturePhase === "bursting" && boomerangProgress === idx + 1;
                   return (
@@ -1169,18 +1247,20 @@ export function CameraStage({
             <span className="text-xs font-semibold">
               {isCapturing
                 ? "Hentikan"
-                : isBoomerangMode
-                  ? "Tap buat Boomerang"
-                  : retakeTargetSlot !== null
-                    ? `Bidik ulang slot ${String(retakeTargetSlot + 1).padStart(2, "0")}`
-                    : isSessionComplete
-                      ? "Bidik sesi baru"
-                      : capturedCount > 0
-                        ? `Lanjutkan (${template.slotCount - capturedCount} tersisa)`
-                        : "Tap buat Bidik"}
+                : isCinemagraphMode
+                  ? "Tap buat Cinema"
+                  : isBoomerangMode
+                    ? "Tap buat Boomerang"
+                    : retakeTargetSlot !== null
+                      ? `Bidik ulang slot ${String(retakeTargetSlot + 1).padStart(2, "0")}`
+                      : isSessionComplete
+                        ? "Bidik sesi baru"
+                        : capturedCount > 0
+                          ? `Lanjutkan (${template.slotCount - capturedCount} tersisa)`
+                          : "Tap buat Bidik"}
             </span>
 
-            {!isBoomerangMode && (
+            {!isBurstMode && (
               <button
                 type="button"
                 disabled={isCapturing || isUploading}

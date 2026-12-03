@@ -91,6 +91,11 @@ export function buildBoomerangGifFilename(date: Date = new Date()): string {
   return `bidikin-boomerang-${stamp}.gif`;
 }
 
+export function buildCinemagraphFilename(date: Date = new Date()): string {
+  const stamp = formatFilenameTimestamp(date);
+  return `bidikin-cinemagraph-${stamp}.gif`;
+}
+
 export function buildSlotGuideFilename(
   templateId: TemplateId = "strip-4"
 ): string {
