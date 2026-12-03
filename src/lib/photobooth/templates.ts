@@ -1,0 +1,146 @@
+import type {
+  FrameColorId,
+  FrameTheme,
+  PhotoboothTemplate,
+  TemplateId,
+} from "./types";
+
+export const FRAME_THEMES: Record<FrameColorId, FrameTheme> = {
+  "warm-paper": {
+    id: "warm-paper",
+    label: "Warm Paper",
+    background: "#F5F2EA",
+    textColor: "#18181B",
+    mutedTextColor: "#6B6860",
+    borderColor: "#DFDBD0",
+    slotPlaceholderBg: "#ECE8DD",
+    swatchHex: "#F5F2EA",
+  },
+  "classic-white": {
+    id: "classic-white",
+    label: "Classic White",
+    background: "#FFFFFF",
+    textColor: "#18181B",
+    mutedTextColor: "#71717A",
+    borderColor: "#E4E4E7",
+    slotPlaceholderBg: "#F4F4F5",
+    swatchHex: "#FFFFFF",
+  },
+  "charcoal-black": {
+    id: "charcoal-black",
+    label: "Charcoal Black",
+    background: "#18181B",
+    textColor: "#F7F6F2",
+    mutedTextColor: "#A1A1AA",
+    borderColor: "#2E2E33",
+    slotPlaceholderBg: "#232328",
+    swatchHex: "#18181B",
+  },
+  sage: {
+    id: "sage",
+    label: "Sage",
+    background: "#D8E0D3",
+    textColor: "#18181B",
+    mutedTextColor: "#505A4C",
+    borderColor: "#C3CEBD",
+    slotPlaceholderBg: "#CBD4C5",
+    swatchHex: "#D8E0D3",
+  },
+  "soft-butter": {
+    id: "soft-butter",
+    label: "Soft Butter",
+    background: "#F5E9C6",
+    textColor: "#18181B",
+    mutedTextColor: "#6A5F41",
+    borderColor: "#E5D6AC",
+    slotPlaceholderBg: "#EDE0BA",
+    swatchHex: "#F5E9C6",
+  },
+};
+
+export const FRAME_THEME_LIST: FrameTheme[] = [
+  FRAME_THEMES["warm-paper"],
+  FRAME_THEMES["classic-white"],
+  FRAME_THEMES["charcoal-black"],
+  FRAME_THEMES.sage,
+  FRAME_THEMES["soft-butter"],
+];
+
+const BASE_TEMPLATES: Record<string, PhotoboothTemplate> = {
+  "strip-4": {
+    id: "strip-4",
+    name: "Classic 1×4 Strip",
+    subtitle: "1200 × 3600 px",
+    dimensions: { width: 1200, height: 3600 },
+    padding: { top: 68, right: 72, bottom: 56, left: 72 },
+    slotCount: 4,
+    // Four 4:3 frames (1056 x 792) with 36px gaps, leaving a 256px footer
+    slots: [
+      { index: 0, x: 72, y: 68, width: 1056, height: 792, radius: 6 },
+      { index: 1, x: 72, y: 896, width: 1056, height: 792, radius: 6 },
+      { index: 2, x: 72, y: 1724, width: 1056, height: 792, radius: 6 },
+      { index: 3, x: 72, y: 2552, width: 1056, height: 792, radius: 6 },
+    ],
+    footer: {
+      x: 72,
+      y: 3344,
+      width: 1056,
+      height: 256,
+      alignment: "space-between",
+      showDateStamp: true,
+      showFrameCount: true,
+    },
+    defaultCaption: "STUDIO SESSION",
+  },
+  "grid-2x2": {
+    id: "grid-2x2",
+    name: "2×2 Postcard",
+    subtitle: "1800 × 2400 px",
+    dimensions: { width: 1800, height: 2400 },
+    padding: { top: 84, right: 84, bottom: 56, left: 84 },
+    slotCount: 4,
+    // Four 4:5 frames (792 x 990) in a 2x2 grid with 48px gutters, 288px footer
+    slots: [
+      { index: 0, x: 84, y: 84, width: 792, height: 990, radius: 6 },
+      { index: 1, x: 924, y: 84, width: 792, height: 990, radius: 6 },
+      { index: 2, x: 84, y: 1122, width: 792, height: 990, radius: 6 },
+      { index: 3, x: 924, y: 1122, width: 792, height: 990, radius: 6 },
+    ],
+    footer: {
+      x: 84,
+      y: 2112,
+      width: 1632,
+      height: 288,
+      alignment: "space-between",
+      showDateStamp: true,
+      showFrameCount: true,
+    },
+    defaultCaption: "STUDIO POSTCARD",
+  },
+};
+
+const templateRegistry = new Map<string, PhotoboothTemplate>(
+  Object.entries(BASE_TEMPLATES)
+);
+
+export const DEFAULT_TEMPLATE_ID: TemplateId = "strip-4";
+
+/**
+ * Registers or overrides a photobooth template configuration at runtime
+ * so custom event layouts can be loaded dynamically in future phases.
+ */
+export function registerTemplate(template: PhotoboothTemplate): void {
+  templateRegistry.set(template.id, template);
+}
+
+export function getTemplate(id: TemplateId): PhotoboothTemplate {
+  return templateRegistry.get(id) ?? BASE_TEMPLATES["strip-4"];
+}
+
+export function listTemplates(): PhotoboothTemplate[] {
+  return Array.from(templateRegistry.values());
+}
+
+export function getFrameTheme(id: FrameColorId): FrameTheme {
+  return FRAME_THEMES[id] ?? FRAME_THEMES["warm-paper"];
+}
