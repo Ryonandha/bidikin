@@ -5,7 +5,14 @@ export type TemplateId =
   | "polaroid"
   | (string & {});
 
-export type StudioStage = "landing" | "booth" | "studio";
+export type CaptureModeId = TemplateId | "boomerang";
+
+export type StudioStage =
+  | "landing"
+  | "booth"
+  | "studio"
+  | "boomerang"
+  | "gallery";
 
 export type FrameThemeKind = "solid" | "graphic" | "overlay";
 
@@ -33,6 +40,11 @@ export type FilterId =
   | "high-contrast-bw"
   | "cool-studio";
 
+export type BoomerangBorderStyle =
+  | "paper-white"
+  | "charcoal-black"
+  | "borderless";
+
 export interface CameraSettings {
   countdownSeconds: 3 | 5;
   defaultFacingMode: "user" | "environment";
@@ -40,6 +52,11 @@ export interface CameraSettings {
   showGrid: boolean;
   soundEnabled: boolean;
   virtualFlash: boolean;
+  autoSaveRaw: boolean;
+  darkroomMode: boolean;
+  reduceMotion: boolean;
+  voiceCountdown: boolean;
+  hapticFeedback: boolean;
 }
 
 export interface SlotConfig {
@@ -137,6 +154,35 @@ export interface CandidPhoto {
   height: number;
   mirrored: boolean;
   capturedAt: number;
+}
+
+export interface BoomerangFrame {
+  index: number;
+  canvas: HTMLCanvasElement;
+  thumbnailUrl: string;
+  width: number;
+  height: number;
+  capturedAt: number;
+}
+
+export type GalleryLayoutId =
+  | "strip-3"
+  | "strip-4"
+  | "grid-2x2"
+  | "polaroid"
+  | "boomerang";
+
+export interface GalleryItem {
+  id: string;
+  createdAt: string;
+  layoutId: GalleryLayoutId;
+  mimeType: "image/png" | "image/gif";
+  caption: string;
+  themeId: string;
+  dataUrl: string;
+  thumbnailDataUrl: string;
+  width?: number;
+  height?: number;
 }
 
 export type OverlayLoadStatus = "idle" | "loading" | "loaded" | "error";

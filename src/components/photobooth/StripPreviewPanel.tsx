@@ -16,6 +16,7 @@ import {
   FileDown,
   Film,
   FlipHorizontal2,
+  Images,
   Loader2,
   Printer,
   RotateCcw,
@@ -86,8 +87,11 @@ export interface StripPreviewPanelProps {
   onReplaceSlotPhoto: (slotIndex: number, photo: CapturedPhoto) => void;
   onRetakeSlotInBooth: (slotIndex: number) => void;
   onBackToBooth: () => void;
+  onOpenGallery: () => void;
   onStartNewSession: () => void;
   onOpenCandidModal: () => void;
+  onAutoSaveStrip: (exportCanvas: HTMLCanvasElement) => Promise<void>;
+  galleryToast: string | null;
   printRevealKey: number;
   sessionTimestamp: Date | null;
 }
@@ -121,7 +125,7 @@ function DesignThumbnail({
     <canvas
       ref={thumbRef}
       aria-hidden="true"
-      className={`shrink-0 rounded-[2px] border border-[#E5E2DC] ${
+      className={`shrink-0 rounded-[2px] border border-[var(--studio-border)] ${
         template.id === "polaroid"
           ? "h-12 w-10"
           : template.id === "grid-2x2"
@@ -160,8 +164,11 @@ export function StripPreviewPanel({
   onReplaceSlotPhoto,
   onRetakeSlotInBooth,
   onBackToBooth,
+  onOpenGallery,
   onStartNewSession,
   onOpenCandidModal,
+  onAutoSaveStrip,
+  galleryToast,
   printRevealKey,
   sessionTimestamp,
 }: StripPreviewPanelProps) {
@@ -199,7 +206,7 @@ export function StripPreviewPanel({
 
   const canShare = useSyncExternalStore(
     subscribeNoop,
-    () => canNativeShareFiles(),
+    () => canNativeShareFiles("image/png"),
     () => false
   );
 
@@ -277,6 +284,56 @@ export function StripPreviewPanel({
     frameTheme,
     loadedOverlay,
     previewMode,
+    sessionTimestamp,
+    showDateStamp,
+    template,
+    visiblePhotos,
+  ]);
+
+  // Auto-save completed strip/polaroid into local IndexedDB gallery (debounced & deduplicated per session)
+  const onAutoSaveRef = useRef(onAutoSaveStrip);
+  useEffect(() => {
+    onAutoSaveRef.current = onAutoSaveStrip;
+  }, [onAutoSaveStrip]);
+
+  useEffect(() => {
+    if (!isComplete) return;
+    let cancelled = false;
+
+    const timer = window.setTimeout(() => {
+      const exportCanvas = document.createElement("canvas");
+      void renderPhotostripAsync(exportCanvas, {
+        template,
+        photos: visiblePhotos,
+        frameTheme,
+        filter: filterId,
+        filmGrain,
+        caption,
+        timestamp: sessionTimestamp ?? new Date(),
+        showDateStamp,
+        hideTypography: effectiveHideTypography,
+        customOverlayUrl,
+        scale: 1,
+      }).then(() => {
+        if (!cancelled) {
+          void onAutoSaveRef.current(exportCanvas);
+        }
+      });
+    }, 320);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    caption,
+    customOverlayUrl,
+    effectiveHideTypography,
+    filmGrain,
+    filterId,
+    frameTheme,
+    isComplete,
+    loadedOverlay,
     sessionTimestamp,
     showDateStamp,
     template,
@@ -365,6 +422,7 @@ export function StripPreviewPanel({
 
     try {
       const exportCanvas = await renderMasterExportCanvas();
+      await onAutoSaveStrip(exportCanvas);
       await exportStrip(exportCanvas, {
         templateId: template.id,
         frameTheme,
@@ -522,7 +580,7 @@ export function StripPreviewPanel({
         </div>
       )}
 
-      <div className="no-print flex min-h-dvh flex-col bg-[#F7F6F2] text-[#18181B]">
+      <div className="no-print flex min-h-dvh flex-col bg-[var(--studio-bg)] text-[var(--studio-ink)]">
         <input
           ref={slotReplaceInputRef}
           type="file"
@@ -533,12 +591,12 @@ export function StripPreviewPanel({
         />
 
         {/* Stage 3 Top Bar */}
-        <header className="border-b border-[#E5E2DC] bg-[#F7F6F2]">
+        <header className="border-b border-[var(--studio-border)] bg-[var(--studio-bg)]">
           <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 px-4 py-3 sm:px-6">
             <button
               type="button"
               onClick={onBackToBooth}
-              className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-[#52525B] transition-colors hover:bg-[#EFECE5] hover:text-[#18181B]"
+              className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-[var(--studio-muted)] transition-colors hover:bg-[var(--studio-well)] hover:text-[var(--studio-ink)]"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
               <span>Kembali ke Kamera</span>
@@ -547,7 +605,7 @@ export function StripPreviewPanel({
             <div
               role="group"
               aria-label="Layout cetak"
-              className="order-3 flex w-full items-center justify-center gap-1 rounded-lg border border-[#E5E2DC] bg-[#EFECE5] p-0.5 sm:order-2 sm:w-auto"
+              className="order-3 flex w-full items-center justify-center gap-1 rounded-lg border border-[var(--studio-border)] bg-[var(--studio-well)] p-0.5 sm:order-2 sm:w-auto"
             >
               {templates.map((item) => {
                 const active = item.id === template.id;
@@ -559,8 +617,8 @@ export function StripPreviewPanel({
                     aria-pressed={active}
                     className={`flex-1 rounded-md px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors sm:flex-initial ${
                       active
-                        ? "bg-white text-[#18181B] shadow-[0_1px_2px_rgba(24,24,27,0.06)]"
-                        : "text-[#6B6B70] hover:text-[#18181B]"
+                        ? "bg-[var(--studio-elevated)] text-[var(--studio-ink)] shadow-[0_1px_2px_rgba(0,0,0,0.08)]"
+                        : "text-[var(--studio-muted)] hover:text-[var(--studio-ink)]"
                     }`}
                   >
                     {item.name}
@@ -569,14 +627,25 @@ export function StripPreviewPanel({
               })}
             </div>
 
-            <button
-              type="button"
-              onClick={onStartNewSession}
-              className="order-2 inline-flex items-center gap-1.5 rounded-lg border border-[#E5E2DC] bg-white px-3 py-1.5 text-xs font-medium text-[#18181B] transition-colors hover:bg-[#EFECE5] sm:order-3"
-            >
-              <RotateCcw className="h-3.5 w-3.5 text-[#6B6B70]" />
-              <span>Sesi Baru</span>
-            </button>
+            <div className="order-2 flex items-center gap-1.5 sm:order-3">
+              <button
+                type="button"
+                onClick={onOpenGallery}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--studio-border)] bg-[var(--studio-elevated)] px-2.5 py-1.5 text-xs font-medium text-[var(--studio-ink)] transition-colors hover:bg-[var(--studio-well)]"
+              >
+                <Images className="h-3.5 w-3.5 text-[var(--studio-muted)]" />
+                <span>Galeri</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onStartNewSession}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--studio-border)] bg-[var(--studio-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--studio-ink)] transition-colors hover:bg-[var(--studio-well)]"
+              >
+                <RotateCcw className="h-3.5 w-3.5 text-[var(--studio-muted)]" />
+                <span className="hidden sm:inline">Sesi Baru</span>
+              </button>
+            </div>
           </div>
         </header>
 
@@ -586,14 +655,22 @@ export function StripPreviewPanel({
             {/* LEFT COLUMN: Print Preview & Export Actions */}
             <section
               aria-label="Pratinjau dan ekspor hasil"
-              className="flex flex-col gap-4 rounded-xl border border-[#E5E2DC] bg-[#FBFBF9] p-4 sm:p-5"
+              className="flex flex-col gap-4 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface)] p-4 sm:p-5"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h2 className="text-xs font-semibold tracking-wide text-[#18181B] uppercase">
-                    Hasil Cetak Studio
-                  </h2>
-                  <p className="font-mono text-[11px] text-[#6B6B70]">
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-xs font-semibold tracking-wide uppercase">
+                      Hasil Cetak Studio
+                    </h2>
+                    {galleryToast && (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-[var(--studio-border)] bg-[var(--studio-elevated)] px-2 py-0.5 font-mono text-[10px] font-medium">
+                        <Check className="h-3 w-3 text-emerald-500" />
+                        <span>{galleryToast}</span>
+                      </span>
+                    )}
+                  </div>
+                  <p className="font-mono text-[11px] text-[var(--studio-muted)]">
                     {template.name} · {template.dimensions.width} ×{" "}
                     {template.dimensions.height} PX
                   </p>
@@ -603,7 +680,7 @@ export function StripPreviewPanel({
                 <div
                   role="tablist"
                   aria-label="Mode pratinjau"
-                  className="inline-flex rounded-lg border border-[#E5E2DC] bg-[#EFECE5] p-0.5"
+                  className="inline-flex rounded-lg border border-[var(--studio-border)] bg-[var(--studio-well)] p-0.5"
                 >
                   <button
                     type="button"
@@ -612,8 +689,8 @@ export function StripPreviewPanel({
                     onClick={() => setPreviewMode("foto")}
                     className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
                       previewMode === "foto"
-                        ? "bg-white text-[#18181B] shadow-[0_1px_2px_rgba(24,24,27,0.06)]"
-                        : "text-[#6B6B70] hover:text-[#18181B]"
+                        ? "bg-[var(--studio-elevated)] text-[var(--studio-ink)] shadow-[0_1px_2px_rgba(0,0,0,0.08)]"
+                        : "text-[var(--studio-muted)] hover:text-[var(--studio-ink)]"
                     }`}
                   >
                     Foto
@@ -625,8 +702,8 @@ export function StripPreviewPanel({
                     onClick={() => setPreviewMode("gif")}
                     className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
                       previewMode === "gif"
-                        ? "bg-white text-[#18181B] shadow-[0_1px_2px_rgba(24,24,27,0.06)]"
-                        : "text-[#6B6B70] hover:text-[#18181B]"
+                        ? "bg-[var(--studio-elevated)] text-[var(--studio-ink)] shadow-[0_1px_2px_rgba(0,0,0,0.08)]"
+                        : "text-[var(--studio-muted)] hover:text-[var(--studio-ink)]"
                     }`}
                   >
                     GIF
@@ -635,13 +712,13 @@ export function StripPreviewPanel({
               </div>
 
               {/* Paper Print Reveal Stage */}
-              <div className="flex min-h-[340px] items-center justify-center overflow-hidden rounded-lg border border-[#E5E2DC] bg-[#EFECE5] p-5">
+              <div className="flex min-h-[340px] items-center justify-center overflow-hidden rounded-lg border border-[var(--studio-border)] bg-[var(--studio-well)] p-5">
                 <div key={printRevealKey} className="print-slide-reveal">
                   {previewMode === "foto" ? (
                     <canvas
                       ref={previewCanvasRef}
                       aria-label="Bidikin live photostrip canvas preview"
-                      className={`h-auto w-full rounded-[2px] shadow-[0_18px_38px_-16px_rgba(24,24,27,0.32)] ${
+                      className={`h-auto w-full rounded-[2px] shadow-[0_18px_38px_-16px_rgba(0,0,0,0.42)] ${
                         isVerticalStrip
                           ? "max-w-[205px]"
                           : template.id === "polaroid"
@@ -650,8 +727,8 @@ export function StripPreviewPanel({
                       }`}
                     />
                   ) : gifPreviewState.loading ? (
-                    <div className="flex flex-col items-center gap-2 py-16 text-xs text-[#6B6B70]">
-                      <Loader2 className="h-5 w-5 animate-spin text-[#18181B]" />
+                    <div className="flex flex-col items-center gap-2 py-16 text-xs text-[var(--studio-muted)]">
+                      <Loader2 className="h-5 w-5 animate-spin" />
                       <span>Menyusun animasi GIF…</span>
                     </div>
                   ) : gifPreviewState.url ? (
@@ -659,7 +736,7 @@ export function StripPreviewPanel({
                     <img
                       src={gifPreviewState.url}
                       alt="Bidikin animated GIF preview"
-                      className={`h-auto w-full rounded-[2px] shadow-[0_18px_38px_-16px_rgba(24,24,27,0.32)] ${
+                      className={`h-auto w-full rounded-[2px] shadow-[0_18px_38px_-16px_rgba(0,0,0,0.42)] ${
                         isVerticalStrip
                           ? "max-w-[205px]"
                           : template.id === "polaroid"
@@ -668,7 +745,7 @@ export function StripPreviewPanel({
                       }`}
                     />
                   ) : (
-                    <p className="text-xs text-[#6B6B70]">
+                    <p className="text-xs text-[var(--studio-muted)]">
                       Pratinjau GIF tidak tersedia.
                     </p>
                   )}
@@ -680,13 +757,13 @@ export function StripPreviewPanel({
                 <button
                   type="button"
                   onClick={onOpenCandidModal}
-                  className="inline-flex items-center justify-between rounded-lg border border-[#E5E2DC] bg-white px-3.5 py-2.5 text-xs font-medium text-[#18181B] transition-colors hover:bg-[#F3F1EB]"
+                  className="inline-flex items-center justify-between rounded-lg border border-[var(--studio-border)] bg-[var(--studio-elevated)] px-3.5 py-2.5 text-xs font-medium text-[var(--studio-ink)] transition-colors hover:bg-[var(--studio-well)]"
                 >
                   <span className="inline-flex items-center gap-2">
-                    <Film className="h-3.5 w-3.5 text-[#D94826]" />
+                    <Film className="h-3.5 w-3.5 text-[var(--studio-accent)]" />
                     <span>Behind the Scenes (Candid)</span>
                   </span>
-                  <span className="rounded bg-[#18181B] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#F7F6F2]">
+                  <span className="rounded bg-[var(--studio-btn-bg)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--studio-btn-ink)]">
                     {candidPhotos.length}
                   </span>
                 </button>
@@ -698,7 +775,7 @@ export function StripPreviewPanel({
                   type="button"
                   disabled={!isComplete || isExporting}
                   onClick={() => void handleDownloadPng()}
-                  className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg bg-[#18181B] px-4 py-2.5 text-sm font-semibold text-[#F7F6F2] transition-colors hover:bg-[#2E2E33] disabled:cursor-not-allowed disabled:opacity-40"
+                  className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg bg-[var(--studio-btn-bg)] px-4 py-2.5 text-sm font-semibold text-[var(--studio-btn-ink)] transition-colors hover:bg-[var(--studio-btn-hover)] disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   {isExporting ? (
                     <>
@@ -723,7 +800,7 @@ export function StripPreviewPanel({
                     type="button"
                     disabled={!isComplete || isPrinting}
                     onClick={() => void handlePrintDirect()}
-                    className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-[#E5E2DC] bg-white px-3 py-2 text-xs font-medium text-[#18181B] transition-colors hover:bg-[#F3F1EB] disabled:cursor-not-allowed disabled:opacity-40"
+                    className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-[var(--studio-border)] bg-[var(--studio-elevated)] px-3 py-2 text-xs font-medium text-[var(--studio-ink)] transition-colors hover:bg-[var(--studio-well)] disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <Printer className="h-3.5 w-3.5" />
                     <span>Print Langsung</span>
@@ -733,7 +810,7 @@ export function StripPreviewPanel({
                     type="button"
                     disabled={!isComplete || isExportingGif}
                     onClick={() => void handleDownloadGif()}
-                    className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-[#E5E2DC] bg-white px-3 py-2 text-xs font-medium text-[#18181B] transition-colors hover:bg-[#F3F1EB] disabled:cursor-not-allowed disabled:opacity-40"
+                    className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-[var(--studio-border)] bg-[var(--studio-elevated)] px-3 py-2 text-xs font-medium text-[var(--studio-ink)] transition-colors hover:bg-[var(--studio-well)] disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     {isExportingGif ? (
                       <>
@@ -742,7 +819,7 @@ export function StripPreviewPanel({
                       </>
                     ) : gifSuccess ? (
                       <>
-                        <Check className="h-3.5 w-3.5 text-emerald-600" />
+                        <Check className="h-3.5 w-3.5 text-emerald-500" />
                         <span>GIF Tersimpan</span>
                       </>
                     ) : (
@@ -764,7 +841,7 @@ export function StripPreviewPanel({
                       type="button"
                       disabled={!isComplete || isSharing}
                       onClick={() => void handleShareStrip()}
-                      className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-[#E5E2DC] bg-white px-3 py-2 text-xs font-medium text-[#18181B] transition-colors hover:bg-[#F3F1EB] disabled:cursor-not-allowed disabled:opacity-40"
+                      className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-[var(--studio-border)] bg-[var(--studio-elevated)] px-3 py-2 text-xs font-medium text-[var(--studio-ink)] transition-colors hover:bg-[var(--studio-well)] disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       <Share2 className="h-3.5 w-3.5" />
                       <span>Share PNG</span>
@@ -774,7 +851,7 @@ export function StripPreviewPanel({
                   <button
                     type="button"
                     onClick={onStartNewSession}
-                    className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-[#E5E2DC] bg-[#F3F1EB] px-3 py-2 text-xs font-medium text-[#18181B] transition-colors hover:bg-[#E5E2DC]"
+                    className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-[var(--studio-border)] bg-[var(--studio-well)] px-3 py-2 text-xs font-medium text-[var(--studio-ink)] transition-colors hover:bg-[var(--studio-well-alt)]"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
                     <span>Sesi Baru / Foto Ulang</span>
@@ -782,7 +859,7 @@ export function StripPreviewPanel({
                 </div>
 
                 {!isComplete && (
-                  <p className="text-center text-[11px] text-[#6B6B70]">
+                  <p className="text-center text-[11px] text-[var(--studio-muted)]">
                     Lengkapi {template.slotCount - capturedCount} slot tersisa
                     untuk mengaktifkan ekspor penuh.
                   </p>
@@ -791,7 +868,7 @@ export function StripPreviewPanel({
                 {exportError && (
                   <p
                     role="alert"
-                    className="rounded border border-[#D94826]/30 bg-[#D94826]/10 px-2.5 py-1.5 text-xs text-[#9C2F15]"
+                    className="rounded border border-[#D94826]/30 bg-[#D94826]/10 px-2.5 py-1.5 text-xs text-[var(--studio-accent)]"
                   >
                     {exportError}
                   </p>
@@ -805,10 +882,10 @@ export function StripPreviewPanel({
               className="flex flex-col gap-4"
             >
               {/* Frame Selector Card */}
-              <div className="rounded-xl border border-[#E5E2DC] bg-[#FBFBF9] p-4">
+              <div className="rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface)] p-4">
                 {recentThemeObjects.length > 0 && (
-                  <div className="mb-3.5 border-b border-[#EFECE5] pb-3">
-                    <span className="mb-2 block font-mono text-[10px] font-semibold tracking-wider text-[#6B6B70] uppercase">
+                  <div className="mb-3.5 border-b border-[var(--studio-border)] pb-3">
+                    <span className="mb-2 block font-mono text-[10px] font-semibold tracking-wider text-[var(--studio-muted)] uppercase">
                       Terakhir Dipakai
                     </span>
                     <div className="flex flex-wrap gap-1.5">
@@ -821,12 +898,12 @@ export function StripPreviewPanel({
                             onClick={() => onFrameThemeChange(item.id)}
                             className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
                               active
-                                ? "border-[#18181B] bg-[#18181B] text-[#F7F6F2]"
-                                : "border-[#E5E2DC] bg-white text-[#18181B] hover:bg-[#F3F1EB]"
+                                ? "border-[var(--studio-btn-bg)] bg-[var(--studio-btn-bg)] text-[var(--studio-btn-ink)]"
+                                : "border-[var(--studio-border)] bg-[var(--studio-elevated)] text-[var(--studio-ink)] hover:bg-[var(--studio-well)]"
                             }`}
                           >
                             <span
-                              className="h-2.5 w-2.5 rounded-full border border-black/15"
+                              className="h-2.5 w-2.5 rounded-full border border-black/20"
                               style={{ backgroundColor: item.swatchHex }}
                             />
                             <span>{item.label}</span>
@@ -839,10 +916,10 @@ export function StripPreviewPanel({
 
                 <div className="mb-3 flex items-center justify-between gap-2">
                   <div>
-                    <span className="text-xs font-semibold tracking-wide text-[#18181B] uppercase">
+                    <span className="text-xs font-semibold tracking-wide uppercase">
                       Frame
                     </span>
-                    <p className="text-[11px] text-[#6B6B70]">
+                    <p className="text-[11px] text-[var(--studio-muted)]">
                       {activeTheme.label}
                     </p>
                   </div>
@@ -850,7 +927,7 @@ export function StripPreviewPanel({
                   <div
                     role="tablist"
                     aria-label="Mode frame"
-                    className="inline-flex rounded-lg border border-[#E5E2DC] bg-[#EFECE5] p-0.5"
+                    className="inline-flex rounded-lg border border-[var(--studio-border)] bg-[var(--studio-well)] p-0.5"
                   >
                     <button
                       type="button"
@@ -859,8 +936,8 @@ export function StripPreviewPanel({
                       onClick={() => setFrameTab("color")}
                       className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                         frameTab === "color"
-                          ? "bg-white text-[#18181B] shadow-[0_1px_2px_rgba(24,24,27,0.06)]"
-                          : "text-[#6B6B70] hover:text-[#18181B]"
+                          ? "bg-[var(--studio-elevated)] text-[var(--studio-ink)] shadow-[0_1px_2px_rgba(0,0,0,0.08)]"
+                          : "text-[var(--studio-muted)] hover:text-[var(--studio-ink)]"
                       }`}
                     >
                       Color
@@ -872,8 +949,8 @@ export function StripPreviewPanel({
                       onClick={() => setFrameTab("design")}
                       className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                         frameTab === "design"
-                          ? "bg-white text-[#18181B] shadow-[0_1px_2px_rgba(24,24,27,0.06)]"
-                          : "text-[#6B6B70] hover:text-[#18181B]"
+                          ? "bg-[var(--studio-elevated)] text-[var(--studio-ink)] shadow-[0_1px_2px_rgba(0,0,0,0.08)]"
+                          : "text-[var(--studio-muted)] hover:text-[var(--studio-ink)]"
                       }`}
                     >
                       Design
@@ -895,8 +972,8 @@ export function StripPreviewPanel({
                           title={theme.label}
                           className={`relative h-8 w-8 rounded-full border transition-transform ${
                             selected
-                              ? "scale-105 border-[#18181B] ring-2 ring-[#18181B] ring-offset-2 ring-offset-[#FBFBF9]"
-                              : "border-[#CFCAC0] hover:scale-105"
+                              ? "scale-105 border-[var(--studio-ink)] ring-2 ring-[var(--studio-ink)] ring-offset-2 ring-offset-[var(--studio-surface)]"
+                              : "border-[var(--studio-border-strong)] hover:scale-105"
                           }`}
                           style={{ backgroundColor: theme.swatchHex }}
                         />
@@ -905,7 +982,6 @@ export function StripPreviewPanel({
                   </div>
                 ) : (
                   <div className="flex flex-col gap-2.5">
-                    {/* Compact Category Filter */}
                     <div className="flex items-center gap-1.5">
                       {(
                         [
@@ -920,8 +996,8 @@ export function StripPreviewPanel({
                           onClick={() => setDesignFilter(tab.id)}
                           className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
                             designFilter === tab.id
-                              ? "bg-[#18181B] text-[#F7F6F2]"
-                              : "bg-[#EFECE5] text-[#6B6B70] hover:text-[#18181B]"
+                              ? "bg-[var(--studio-btn-bg)] text-[var(--studio-btn-ink)]"
+                              : "bg-[var(--studio-well)] text-[var(--studio-muted)] hover:text-[var(--studio-ink)]"
                           }`}
                         >
                           {tab.label}
@@ -941,8 +1017,8 @@ export function StripPreviewPanel({
                               aria-pressed={selected}
                               className={`flex items-center gap-2 rounded-lg border p-2 text-left transition-colors ${
                                 selected
-                                  ? "border-[#18181B] bg-white ring-1 ring-[#18181B]"
-                                  : "border-[#E5E2DC] bg-white hover:bg-[#F3F1EB]"
+                                  ? "border-[var(--studio-ink)] bg-[var(--studio-elevated)] ring-1 ring-[var(--studio-ink)]"
+                                  : "border-[var(--studio-border)] bg-[var(--studio-elevated)] hover:bg-[var(--studio-well)]"
                               }`}
                             >
                               <DesignThumbnail
@@ -950,10 +1026,10 @@ export function StripPreviewPanel({
                                 theme={theme}
                               />
                               <div className="min-w-0">
-                                <div className="truncate text-xs font-semibold text-[#18181B]">
+                                <div className="truncate text-xs font-semibold">
                                   {theme.label}
                                 </div>
-                                <div className="line-clamp-2 text-[10px] leading-tight text-[#6B6B70]">
+                                <div className="line-clamp-2 text-[10px] leading-tight text-[var(--studio-muted)]">
                                   {theme.description}
                                 </div>
                               </div>
@@ -975,8 +1051,8 @@ export function StripPreviewPanel({
                               aria-pressed={selected}
                               className={`flex items-center justify-between rounded-lg border px-2.5 py-2 text-left text-xs font-medium transition-colors ${
                                 selected
-                                  ? "border-[#18181B] bg-[#18181B] text-[#F7F6F2]"
-                                  : "border-[#E5E2DC] bg-white text-[#18181B] hover:bg-[#F3F1EB]"
+                                  ? "border-[var(--studio-btn-bg)] bg-[var(--studio-btn-bg)] text-[var(--studio-btn-ink)]"
+                                  : "border-[var(--studio-border)] bg-[var(--studio-elevated)] text-[var(--studio-ink)] hover:bg-[var(--studio-well)]"
                               }`}
                             >
                               <span className="truncate">{theme.label}</span>
@@ -987,7 +1063,7 @@ export function StripPreviewPanel({
                     )}
 
                     {designFilter !== "graphic" && (
-                      <div className="rounded-lg border border-dashed border-[#D5D0C5] bg-white p-2.5">
+                      <div className="rounded-lg border border-dashed border-[var(--studio-border-strong)] bg-[var(--studio-elevated)] p-2.5">
                         <input
                           ref={overlayFileInputRef}
                           type="file"
@@ -1002,7 +1078,7 @@ export function StripPreviewPanel({
                             type="button"
                             onClick={() => overlayFileInputRef.current?.click()}
                             title={`Ukuran: ${expectedDimText}`}
-                            className="inline-flex items-center gap-1.5 rounded-md border border-[#E5E2DC] bg-[#F7F6F2] px-2.5 py-1.5 text-xs font-medium text-[#18181B] transition-colors hover:bg-[#EFECE5]"
+                            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-2.5 py-1.5 text-xs font-medium transition-colors hover:bg-[var(--studio-well)]"
                           >
                             <Upload className="h-3.5 w-3.5" />
                             <span>Upload Frame (.PNG)</span>
@@ -1012,23 +1088,23 @@ export function StripPreviewPanel({
                             type="button"
                             onClick={() => void handleDownloadSlotGuide()}
                             title="Unduh panduan posisi slot PNG transparan untuk Figma/Canva"
-                            className="inline-flex items-center gap-1 text-[11px] font-medium text-[#6B6B70] underline decoration-[#CFCAC0] underline-offset-2 transition-colors hover:text-[#18181B]"
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--studio-muted)] underline decoration-[var(--studio-border-strong)] underline-offset-2 transition-colors hover:text-[var(--studio-ink)]"
                           >
                             <FileDown className="h-3 w-3" />
                             <span>Download Slot Guide</span>
                           </button>
                         </div>
 
-                        <p className="mt-1.5 font-mono text-[10px] text-[#6B6B70]">
+                        <p className="mt-1.5 font-mono text-[10px] text-[var(--studio-muted)]">
                           {expectedDimText}
                         </p>
 
                         {customOverlayUrl && (
-                          <div className="mt-2 flex items-center justify-between gap-2 rounded-md border border-[#E5E2DC] bg-[#F7F6F2] px-2.5 py-1.5">
+                          <div className="mt-2 flex items-center justify-between gap-2 rounded-md border border-[var(--studio-border)] bg-[var(--studio-bg)] px-2.5 py-1.5">
                             <button
                               type="button"
                               onClick={() => onFrameThemeChange("custom-upload")}
-                              className="min-w-0 flex-1 truncate text-left text-[11px] font-medium text-[#18181B]"
+                              className="min-w-0 flex-1 truncate text-left text-[11px] font-medium"
                             >
                               {frameTheme === "custom-upload" ? "Aktif: " : ""}
                               {customOverlayName ?? "bidikin-frame.png"}
@@ -1038,7 +1114,7 @@ export function StripPreviewPanel({
                               onClick={onClearCustomOverlay}
                               aria-label="Hapus overlay kustom"
                               title="Hapus overlay kustom"
-                              className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[#6B6B70] transition-colors hover:bg-[#E5E2DC] hover:text-[#18181B]"
+                              className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--studio-muted)] transition-colors hover:bg-[var(--studio-well)] hover:text-[var(--studio-ink)]"
                             >
                               <X className="h-3.5 w-3.5" />
                             </button>
@@ -1046,7 +1122,7 @@ export function StripPreviewPanel({
                         )}
 
                         {overlayStatus === "error" && (
-                          <p className="mt-1.5 text-[11px] text-[#D94826]">
+                          <p className="mt-1.5 text-[11px] text-[var(--studio-accent)]">
                             Gagal memuat PNG overlay. Kembali ke frame dasar.
                           </p>
                         )}
@@ -1057,12 +1133,11 @@ export function StripPreviewPanel({
               </div>
 
               {/* Strip Details Card */}
-              <div className="flex flex-col gap-3.5 rounded-xl border border-[#E5E2DC] bg-[#FBFBF9] p-4">
-                <span className="text-xs font-semibold tracking-wide text-[#18181B] uppercase">
-                  Detail Strip & Filter
+              <div className="flex flex-col gap-3.5 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface)] p-4">
+                <span className="text-xs font-semibold tracking-wide uppercase">
+                  Detail Strip &amp; Filter
                 </span>
 
-                {/* Quick Filter Switcher */}
                 <div className="flex flex-wrap gap-1.5">
                   {FILTER_PRESET_LIST.map((preset) => {
                     const active = preset.id === filterId;
@@ -1074,8 +1149,8 @@ export function StripPreviewPanel({
                         aria-pressed={active}
                         className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors ${
                           active
-                            ? "border-[#18181B] bg-[#18181B] text-[#F7F6F2]"
-                            : "border-[#E5E2DC] bg-white text-[#18181B] hover:bg-[#F3F1EB]"
+                            ? "border-[var(--studio-btn-bg)] bg-[var(--studio-btn-bg)] text-[var(--studio-btn-ink)]"
+                            : "border-[var(--studio-border)] bg-[var(--studio-elevated)] text-[var(--studio-ink)] hover:bg-[var(--studio-well)]"
                         }`}
                       >
                         {preset.label}
@@ -1088,11 +1163,11 @@ export function StripPreviewPanel({
                   <div className="mb-1 flex items-center justify-between">
                     <label
                       htmlFor="strip-caption-input"
-                      className="text-xs font-medium text-[#18181B]"
+                      className="text-xs font-medium"
                     >
                       Caption Strip
                     </label>
-                    <span className="font-mono text-[10px] text-[#6B6B70]">
+                    <span className="font-mono text-[10px] text-[var(--studio-muted)]">
                       {caption.length}/32
                     </span>
                   </div>
@@ -1104,15 +1179,15 @@ export function StripPreviewPanel({
                     onChange={(e) => onCaptionChange(e.target.value)}
                     placeholder={template.defaultCaption}
                     disabled={effectiveHideTypography}
-                    className="w-full rounded-lg border border-[#E5E2DC] bg-white px-3 py-2 text-sm text-[#18181B] placeholder:text-[#A1A1AA] focus:border-[#18181B] focus:outline-none disabled:bg-[#F3F1EB] disabled:opacity-55"
+                    className="w-full rounded-lg border border-[var(--studio-border)] bg-[var(--studio-elevated)] px-3 py-2 text-sm text-[var(--studio-ink)] placeholder:text-[var(--studio-muted)] focus:border-[var(--studio-ink)] focus:outline-none disabled:opacity-55"
                   />
                 </div>
 
-                <div className="flex flex-col gap-2 rounded-lg border border-[#E5E2DC] bg-white p-3">
+                <div className="flex flex-col gap-2 rounded-lg border border-[var(--studio-border)] bg-[var(--studio-elevated)] p-3">
                   <label className="flex cursor-pointer items-center justify-between gap-3">
                     <div className="flex items-center gap-2">
-                      <Sparkles className="h-3.5 w-3.5 text-[#6B6B70]" />
-                      <span className="text-xs font-medium text-[#18181B]">
+                      <Sparkles className="h-3.5 w-3.5 text-[var(--studio-muted)]" />
+                      <span className="text-xs font-medium">
                         Subtle film grain
                       </span>
                     </div>
@@ -1120,18 +1195,16 @@ export function StripPreviewPanel({
                       type="checkbox"
                       checked={filmGrain}
                       onChange={(e) => onFilmGrainChange(e.target.checked)}
-                      className="h-4 w-4 accent-[#18181B]"
+                      className="h-4 w-4 accent-[var(--studio-ink)]"
                     />
                   </label>
 
-                  <div className="h-px bg-[#EFECE5]" />
+                  <div className="h-px bg-[var(--studio-border)]" />
 
                   <label className="flex cursor-pointer items-center justify-between gap-3">
                     <div className="flex flex-col">
-                      <span className="text-xs font-medium text-[#18181B]">
-                        Date stamp
-                      </span>
-                      <span className="font-mono text-[10px] text-[#6B6B70]">
+                      <span className="text-xs font-medium">Date stamp</span>
+                      <span className="font-mono text-[10px] text-[var(--studio-muted)]">
                         {sessionTimestamp
                           ? formatStripTimestamp(sessionTimestamp)
                           : "----.--.-- · --:--"}
@@ -1142,19 +1215,19 @@ export function StripPreviewPanel({
                       checked={showDateStamp}
                       disabled={effectiveHideTypography}
                       onChange={(e) => onShowDateStampChange(e.target.checked)}
-                      className="h-4 w-4 accent-[#18181B] disabled:opacity-50"
+                      className="h-4 w-4 accent-[var(--studio-ink)] disabled:opacity-50"
                     />
                   </label>
 
                   {activeTheme.kind === "overlay" && (
                     <>
-                      <div className="h-px bg-[#EFECE5]" />
+                      <div className="h-px bg-[var(--studio-border)]" />
                       <label className="flex cursor-pointer items-center justify-between gap-3">
                         <div className="flex flex-col">
-                          <span className="text-xs font-medium text-[#18181B]">
+                          <span className="text-xs font-medium">
                             Sembunyikan teks strip
                           </span>
-                          <span className="text-[10px] text-[#6B6B70]">
+                          <span className="text-[10px] text-[var(--studio-muted)]">
                             Aktifkan jika overlay PNG sudah memiliki teks
                           </span>
                         </div>
@@ -1164,7 +1237,7 @@ export function StripPreviewPanel({
                           onChange={(e) =>
                             onHideOverlayTextChange(e.target.checked)
                           }
-                          className="h-4 w-4 accent-[#18181B]"
+                          className="h-4 w-4 accent-[var(--studio-ink)]"
                         />
                       </label>
                     </>
@@ -1173,12 +1246,12 @@ export function StripPreviewPanel({
               </div>
 
               {/* Photo Slot Controls Card (FOTO) */}
-              <div className="rounded-xl border border-[#E5E2DC] bg-[#FBFBF9] p-4">
+              <div className="rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface)] p-4">
                 <div className="mb-2.5 flex items-center justify-between">
-                  <span className="text-xs font-semibold tracking-wide text-[#18181B] uppercase">
+                  <span className="text-xs font-semibold tracking-wide uppercase">
                     FOTO
                   </span>
-                  <span className="font-mono text-[11px] text-[#6B6B70]">
+                  <span className="font-mono text-[11px] text-[var(--studio-muted)]">
                     {capturedCount} / {template.slotCount} terisi
                   </span>
                 </div>
@@ -1194,10 +1267,10 @@ export function StripPreviewPanel({
                     return (
                       <div
                         key={slot.index}
-                        className="flex items-center justify-between gap-2.5 rounded-lg border border-[#E5E2DC] bg-white p-2"
+                        className="flex items-center justify-between gap-2.5 rounded-lg border border-[var(--studio-border)] bg-[var(--studio-elevated)] p-2"
                       >
                         <div className="flex min-w-0 items-center gap-2.5">
-                          <div className="relative h-11 w-14 shrink-0 overflow-hidden rounded border border-[#E5E2DC] bg-[#EFECE5]">
+                          <div className="relative h-11 w-14 shrink-0 overflow-hidden rounded border border-[var(--studio-border)] bg-[var(--studio-well)]">
                             {photo ? (
                               // eslint-disable-next-line @next/next/no-img-element
                               <img
@@ -1212,17 +1285,17 @@ export function StripPreviewPanel({
                                 }}
                               />
                             ) : (
-                              <div className="flex h-full w-full items-center justify-center font-mono text-[11px] text-[#8C8A82]">
+                              <div className="flex h-full w-full items-center justify-center font-mono text-[11px] text-[var(--studio-muted)]">
                                 {String(slot.index + 1).padStart(2, "0")}
                               </div>
                             )}
                           </div>
 
                           <div className="min-w-0">
-                            <div className="font-mono text-xs font-semibold text-[#18181B]">
+                            <div className="font-mono text-xs font-semibold">
                               Slot {String(slot.index + 1).padStart(2, "0")}
                             </div>
-                            <div className="text-[11px] text-[#6B6B70]">
+                            <div className="text-[11px] text-[var(--studio-muted)]">
                               {photo
                                 ? photo.flipped
                                   ? "Terbalik horizontal"
@@ -1242,8 +1315,8 @@ export function StripPreviewPanel({
                               aria-label={`Flip horizontal slot ${slot.index + 1}`}
                               className={`inline-flex h-7 w-7 items-center justify-center rounded border text-xs transition-colors ${
                                 photo.flipped
-                                  ? "border-[#18181B] bg-[#18181B] text-[#F7F6F2]"
-                                  : "border-[#E5E2DC] bg-[#F7F6F2] text-[#18181B] hover:bg-[#EFECE5]"
+                                  ? "border-[var(--studio-btn-bg)] bg-[var(--studio-btn-bg)] text-[var(--studio-btn-ink)]"
+                                  : "border-[var(--studio-border)] bg-[var(--studio-bg)] text-[var(--studio-ink)] hover:bg-[var(--studio-well)]"
                               }`}
                             >
                               <FlipHorizontal2 className="h-3.5 w-3.5" />
@@ -1260,7 +1333,7 @@ export function StripPreviewPanel({
                                 }
                                 title="Naikkan urutan"
                                 aria-label={`Naikkan slot ${slot.index + 1}`}
-                                className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#E5E2DC] bg-white text-[#18181B] transition-colors hover:bg-[#F3F1EB] disabled:opacity-30"
+                                className="inline-flex h-7 w-7 items-center justify-center rounded border border-[var(--studio-border)] bg-[var(--studio-bg)] text-[var(--studio-ink)] transition-colors hover:bg-[var(--studio-well)] disabled:opacity-30"
                               >
                                 <ArrowUp className="h-3.5 w-3.5" />
                               </button>
@@ -1272,7 +1345,7 @@ export function StripPreviewPanel({
                                 }
                                 title="Turunkan urutan"
                                 aria-label={`Turunkan slot ${slot.index + 1}`}
-                                className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#E5E2DC] bg-white text-[#18181B] transition-colors hover:bg-[#F3F1EB] disabled:opacity-30"
+                                className="inline-flex h-7 w-7 items-center justify-center rounded border border-[var(--studio-border)] bg-[var(--studio-bg)] text-[var(--studio-ink)] transition-colors hover:bg-[var(--studio-well)] disabled:opacity-30"
                               >
                                 <ArrowDown className="h-3.5 w-3.5" />
                               </button>
@@ -1283,7 +1356,7 @@ export function StripPreviewPanel({
                             type="button"
                             onClick={() => onRetakeSlotInBooth(slot.index)}
                             title="Bidik ulang dengan kamera"
-                            className="inline-flex h-7 items-center gap-1 rounded border border-[#E5E2DC] bg-white px-2 text-[11px] font-medium text-[#18181B] transition-colors hover:bg-[#F3F1EB]"
+                            className="inline-flex h-7 items-center gap-1 rounded border border-[var(--studio-border)] bg-[var(--studio-bg)] px-2 text-[11px] font-medium text-[var(--studio-ink)] transition-colors hover:bg-[var(--studio-well)]"
                           >
                             <RotateCcw className="h-3 w-3" />
                             <span className="hidden sm:inline">Retake</span>
@@ -1297,7 +1370,7 @@ export function StripPreviewPanel({
                             }}
                             title="Ganti foto dari galeri"
                             aria-label={`Upload foto pengganti slot ${slot.index + 1}`}
-                            className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#E5E2DC] bg-white text-[#18181B] transition-colors hover:bg-[#F3F1EB]"
+                            className="inline-flex h-7 w-7 items-center justify-center rounded border border-[var(--studio-border)] bg-[var(--studio-bg)] text-[var(--studio-ink)] transition-colors hover:bg-[var(--studio-well)]"
                           >
                             <Upload className="h-3.5 w-3.5" />
                           </button>

@@ -8,8 +8,10 @@ import React, {
   useState,
   useSyncExternalStore,
 } from "react";
-import { CandidContactSheetModal } from "./CandidContactSheetModal";
+import { BoomerangStudio } from "./BoomerangStudio";
 import { CameraStage } from "./CameraStage";
+import { CandidContactSheetModal } from "./CandidContactSheetModal";
+import { GalleryStage } from "./GalleryStage";
 import { LandingStage } from "./LandingStage";
 import { SettingsDrawer } from "./SettingsDrawer";
 import { StripPreviewPanel } from "./StripPreviewPanel";
@@ -18,21 +20,36 @@ import {
   useRecentFrames,
 } from "@/hooks/useStudioPreferences";
 import {
+  blobToDataUrl,
+  BOOMERANG_SIZE,
+  clearGalleryItems,
   clearOverlayCache,
+  createCanvasThumbnailDataUrl,
   createEmptyPhotoBuffer,
+  createGalleryItemId,
   DEFAULT_TEMPLATE_ID,
+  deleteGalleryItems,
+  downloadRawCapturedPhotos,
   getPhotosForTemplate,
   getTemplate,
+  importGalleryBackup,
+  listGalleryItems,
   listTemplates,
   loadPhotoFromDataUrl,
   loadPhotoFromFile,
+  saveGalleryItem,
   setPhotoInBuffer,
   swapPhotosInBuffer,
   togglePhotoFlipInBuffer,
+  type BoomerangBorderStyle,
+  type BoomerangFrame,
   type CandidPhoto,
   type CapturedPhoto,
+  type CaptureModeId,
   type FilterId,
   type FrameThemeId,
+  type GalleryItem,
+  type GalleryLayoutId,
   type StudioStage,
   type TemplateId,
 } from "@/lib/photobooth";
@@ -51,6 +68,10 @@ export function PhotoboothStudio() {
   const { recentFrames, recordRecentFrame } = useRecentFrames();
 
   const [stage, setStage] = useState<StudioStage>("landing");
+  const [returnStageFromGallery, setReturnStageFromGallery] =
+    useState<StudioStage>("landing");
+  const [captureMode, setCaptureMode] =
+    useState<CaptureModeId>(DEFAULT_TEMPLATE_ID);
   const [templateId, setTemplateId] = useState<TemplateId>(DEFAULT_TEMPLATE_ID);
   const [frameTheme, setFrameTheme] = useState<FrameThemeId>("warm-paper");
   const [filterId, setFilterId] = useState<FilterId>("original");
@@ -68,6 +89,10 @@ export function PhotoboothStudio() {
     () => createEmptyPhotoBuffer()
   );
   const [candidPhotos, setCandidPhotos] = useState<CandidPhoto[]>([]);
+  const [boomerangFrames, setBoomerangFrames] = useState<BoomerangFrame[]>([]);
+  const [galleryItems, setGalleryItems] = useState<GalleryItem[]>([]);
+  const [galleryToast, setGalleryToast] = useState<string | null>(null);
+
   const [retakeTargetSlot, setRetakeTargetSlot] = useState<number | null>(null);
   const [isCapturing, setIsCapturing] = useState<boolean>(false);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
@@ -76,12 +101,54 @@ export function PhotoboothStudio() {
   const [capturedTimestamp, setCapturedTimestamp] = useState<Date | null>(null);
 
   const activeOverlayUrlRef = useRef<string | null>(null);
+  const stripGalleryIdRef = useRef<string>("");
+  const stripSavedOnceRef = useRef<boolean>(false);
+  const boomerangGalleryIdRef = useRef<string>("");
+  const boomerangSavedOnceRef = useRef<boolean>(false);
+  const toastTimerRef = useRef<number | null>(null);
+  const photoBufferRef = useRef(photoBuffer);
+  const settingsRef = useRef(settings);
+
+  useEffect(() => {
+    photoBufferRef.current = photoBuffer;
+  }, [photoBuffer]);
+
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+
   const template = getTemplate(templateId);
 
   const sessionTimestamp = useMemo(() => {
     if (capturedTimestamp) return capturedTimestamp;
     return isClient ? new Date() : null;
   }, [capturedTimestamp, isClient]);
+
+  // Sync Darkroom class on <html> so page overscroll/body matches
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    document.documentElement.classList.toggle(
+      "darkroom",
+      settings.darkroomMode
+    );
+    document.documentElement.classList.toggle(
+      "reduce-motion",
+      settings.reduceMotion
+    );
+  }, [settings.darkroomMode, settings.reduceMotion]);
+
+  // Load IndexedDB gallery items once on client mount
+  useEffect(() => {
+    let cancelled = false;
+    void listGalleryItems().then((items) => {
+      if (!cancelled) {
+        setGalleryItems(items);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -90,12 +157,31 @@ export function PhotoboothStudio() {
         URL.revokeObjectURL(activeOverlayUrlRef.current);
         activeOverlayUrlRef.current = null;
       }
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
     };
+  }, []);
+
+  const showSavedToast = useCallback((text = "Tersimpan di Galeri") => {
+    setGalleryToast(text);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setGalleryToast(null);
+      toastTimerRef.current = null;
+    }, 2600);
   }, []);
 
   const enterStudioStage = useCallback(() => {
     setPrintRevealKey((k) => k + 1);
     setStage("studio");
+  }, []);
+
+  const openGalleryFrom = useCallback((fromStage: StudioStage) => {
+    setReturnStageFromGallery(fromStage);
+    setStage("gallery");
   }, []);
 
   const handleFrameThemeChange = useCallback(
@@ -129,19 +215,32 @@ export function PhotoboothStudio() {
     setFrameTheme((prev) => (prev === "custom-upload" ? "warm-paper" : prev));
   };
 
-  const handleTemplateChange = useCallback(
-    (nextId: TemplateId) => {
-      if (isCapturing || nextId === templateId) return;
-      setTemplateId(nextId);
+  const handleCaptureModeChange = useCallback(
+    (nextMode: CaptureModeId) => {
+      if (isCapturing) return;
+      setCaptureMode(nextMode);
+      if (nextMode !== "boomerang") {
+        setTemplateId(nextMode);
+      }
       setRetakeTargetSlot(null);
     },
-    [isCapturing, templateId]
+    [isCapturing]
   );
+
+  const handleTemplateChangeInStudio = useCallback((nextId: TemplateId) => {
+    setTemplateId(nextId);
+    setCaptureMode(nextId);
+    setRetakeTargetSlot(null);
+  }, []);
 
   const handlePhotoCaptured = useCallback(
     (slotIndex: number, photo: CapturedPhoto) => {
       setCapturedTimestamp(new Date());
-      setPhotoBuffer((prev) => setPhotoInBuffer(prev, slotIndex, photo));
+      setPhotoBuffer((prev) => {
+        const next = setPhotoInBuffer(prev, slotIndex, photo);
+        photoBufferRef.current = next;
+        return next;
+      });
     },
     []
   );
@@ -161,23 +260,48 @@ export function PhotoboothStudio() {
   const handleResetSession = useCallback(() => {
     if (isCapturing) return;
     setPhotoBuffer(createEmptyPhotoBuffer());
+    photoBufferRef.current = createEmptyPhotoBuffer();
     setCandidPhotos([]);
     setRetakeTargetSlot(null);
     setCapturedTimestamp(new Date());
+    stripGalleryIdRef.current = createGalleryItemId();
+    stripSavedOnceRef.current = false;
   }, [isCapturing]);
 
   const handleStartNewSessionFromStudio = useCallback(() => {
-    setPhotoBuffer(createEmptyPhotoBuffer());
+    const empty = createEmptyPhotoBuffer();
+    setPhotoBuffer(empty);
+    photoBufferRef.current = empty;
     setCandidPhotos([]);
     setRetakeTargetSlot(null);
     setCandidModalOpen(false);
     setCapturedTimestamp(new Date());
+    stripGalleryIdRef.current = createGalleryItemId();
+    stripSavedOnceRef.current = false;
     setStage("booth");
   }, []);
 
   const handleRetakeSlotInBooth = useCallback((slotIndex: number) => {
+    setCaptureMode(templateId);
     setRetakeTargetSlot(slotIndex);
     setStage("booth");
+  }, [templateId]);
+
+  const handleStripCaptureComplete = useCallback(() => {
+    if (!settingsRef.current.autoSaveRaw) return;
+    const currentVisible = getPhotosForTemplate(
+      photoBufferRef.current,
+      getTemplate(templateId)
+    );
+    void downloadRawCapturedPhotos(currentVisible);
+  }, [templateId]);
+
+  const handleBoomerangComplete = useCallback((frames: BoomerangFrame[]) => {
+    setBoomerangFrames(frames);
+    setCapturedTimestamp(new Date());
+    boomerangGalleryIdRef.current = createGalleryItemId();
+    boomerangSavedOnceRef.current = false;
+    setStage("boomerang");
   }, []);
 
   const handleLandingGalleryUpload = useCallback(
@@ -191,9 +315,16 @@ export function PhotoboothStudio() {
       }
 
       setPhotoBuffer(nextBuffer);
+      photoBufferRef.current = nextBuffer;
       setCandidPhotos([]);
       setRetakeTargetSlot(null);
       setCapturedTimestamp(new Date());
+      stripGalleryIdRef.current = createGalleryItemId();
+      stripSavedOnceRef.current = false;
+
+      if (captureMode === "boomerang") {
+        setCaptureMode(templateId);
+      }
 
       const activeFilled = getPhotosForTemplate(nextBuffer, template).every(
         Boolean
@@ -204,7 +335,7 @@ export function PhotoboothStudio() {
         setStage("booth");
       }
     },
-    [enterStudioStage, template]
+    [captureMode, enterStudioStage, template, templateId]
   );
 
   const handleUseCandidInSlot = useCallback(
@@ -223,11 +354,118 @@ export function PhotoboothStudio() {
     []
   );
 
+  const handleAutoSaveStripToGallery = useCallback(
+    async (exportCanvas: HTMLCanvasElement) => {
+      const layoutId: GalleryLayoutId = (() => {
+        switch (template.id) {
+          case "strip-3":
+            return "strip-3";
+          case "grid-2x2":
+            return "grid-2x2";
+          case "polaroid":
+            return "polaroid";
+          default:
+            return "strip-4";
+        }
+      })();
+
+      if (!stripGalleryIdRef.current) {
+        stripGalleryIdRef.current = createGalleryItemId();
+      }
+      const dataUrl = exportCanvas.toDataURL("image/png");
+      const thumbnailDataUrl = createCanvasThumbnailDataUrl(exportCanvas, 380);
+      const item: GalleryItem = {
+        id: stripGalleryIdRef.current,
+        createdAt: (sessionTimestamp ?? new Date()).toISOString(),
+        layoutId,
+        mimeType: "image/png",
+        caption: caption.trim() || template.defaultCaption,
+        themeId: frameTheme,
+        dataUrl,
+        thumbnailDataUrl,
+        width: exportCanvas.width,
+        height: exportCanvas.height,
+      };
+
+      await saveGalleryItem(item);
+      const updated = await listGalleryItems();
+      setGalleryItems(updated);
+
+      if (!stripSavedOnceRef.current) {
+        stripSavedOnceRef.current = true;
+        showSavedToast("Tersimpan di Galeri");
+      }
+    },
+    [
+      caption,
+      frameTheme,
+      sessionTimestamp,
+      showSavedToast,
+      template.defaultCaption,
+      template.id,
+    ]
+  );
+
+  const handleSaveBoomerangToGallery = useCallback(
+    async (gifBlob: Blob, borderStyle: BoomerangBorderStyle) => {
+      if (!boomerangGalleryIdRef.current) {
+        boomerangGalleryIdRef.current = createGalleryItemId();
+      }
+      const dataUrl = await blobToDataUrl(gifBlob);
+      const item: GalleryItem = {
+        id: boomerangGalleryIdRef.current,
+        createdAt: (sessionTimestamp ?? new Date()).toISOString(),
+        layoutId: "boomerang",
+        mimeType: "image/gif",
+        caption: "BOOMERANG",
+        themeId: borderStyle,
+        dataUrl,
+        thumbnailDataUrl: dataUrl,
+        width: BOOMERANG_SIZE,
+        height: BOOMERANG_SIZE,
+      };
+
+      await saveGalleryItem(item);
+      const updated = await listGalleryItems();
+      setGalleryItems(updated);
+
+      if (!boomerangSavedOnceRef.current) {
+        boomerangSavedOnceRef.current = true;
+        showSavedToast("Tersimpan di Galeri");
+      }
+    },
+    [sessionTimestamp, showSavedToast]
+  );
+
+  const handleDeleteGalleryItems = useCallback(async (ids: string[]) => {
+    await deleteGalleryItems(ids);
+    const updated = await listGalleryItems();
+    setGalleryItems(updated);
+  }, []);
+
+  const handleClearGalleryAll = useCallback(async () => {
+    await clearGalleryItems();
+    setGalleryItems([]);
+  }, []);
+
+  const handleImportGalleryBackup = useCallback(async (rawJson: string) => {
+    const result = await importGalleryBackup(rawJson);
+    const updated = await listGalleryItems();
+    setGalleryItems(updated);
+    return result;
+  }, []);
+
   return (
-    <>
+    <div
+      className={`${settings.darkroomMode ? "darkroom" : ""} ${
+        settings.reduceMotion ? "reduce-motion" : ""
+      } min-h-dvh bg-[var(--studio-bg)] text-[var(--studio-ink)]`}
+    >
       {stage === "landing" && (
         <LandingStage
+          galleryCount={galleryItems.length}
           onStartBooth={() => setStage("booth")}
+          onOpenGallery={() => openGalleryFrom("landing")}
           onUploadFromGallery={handleLandingGalleryUpload}
         />
       )}
@@ -235,14 +473,16 @@ export function PhotoboothStudio() {
       {stage === "booth" && (
         <CameraStage
           templates={templates}
+          captureMode={captureMode}
           template={template}
-          onTemplateChange={handleTemplateChange}
+          onCaptureModeChange={handleCaptureModeChange}
           filterId={filterId}
           onFilterChange={setFilterId}
           photos={photoBuffer}
           settings={settings}
           onUpdateSettings={updateSettings}
           onOpenSettings={() => setSettingsOpen(true)}
+          onOpenGallery={() => openGalleryFrom("booth")}
           onBackHome={() => {
             setRetakeTargetSlot(null);
             setStage("landing");
@@ -250,6 +490,8 @@ export function PhotoboothStudio() {
           onGoToStudio={enterStudioStage}
           onPhotoCaptured={handlePhotoCaptured}
           onCandidCaptured={handleCandidCaptured}
+          onStripCaptureComplete={handleStripCaptureComplete}
+          onBoomerangComplete={handleBoomerangComplete}
           onResetSession={handleResetSession}
           onCapturingChange={setIsCapturing}
           retakeTargetSlot={retakeTargetSlot}
@@ -261,7 +503,7 @@ export function PhotoboothStudio() {
         <StripPreviewPanel
           templates={templates}
           template={template}
-          onTemplateChange={handleTemplateChange}
+          onTemplateChange={handleTemplateChangeInStudio}
           photos={photoBuffer}
           candidPhotos={candidPhotos}
           frameTheme={frameTheme}
@@ -289,10 +531,48 @@ export function PhotoboothStudio() {
             setRetakeTargetSlot(null);
             setStage("booth");
           }}
+          onOpenGallery={() => openGalleryFrom("studio")}
           onStartNewSession={handleStartNewSessionFromStudio}
           onOpenCandidModal={() => setCandidModalOpen(true)}
+          onAutoSaveStrip={handleAutoSaveStripToGallery}
+          galleryToast={galleryToast}
           printRevealKey={printRevealKey}
           sessionTimestamp={sessionTimestamp}
+        />
+      )}
+
+      {stage === "boomerang" && (
+        <BoomerangStudio
+          frames={boomerangFrames}
+          sessionTimestamp={sessionTimestamp}
+          galleryToast={galleryToast}
+          onRetakeBoomerang={() => {
+            setCaptureMode("boomerang");
+            setStage("booth");
+          }}
+          onBackToBooth={() => {
+            setCaptureMode("boomerang");
+            setStage("booth");
+          }}
+          onOpenGallery={() => openGalleryFrom("boomerang")}
+          onSaveBoomerangToGallery={handleSaveBoomerangToGallery}
+        />
+      )}
+
+      {stage === "gallery" && (
+        <GalleryStage
+          items={galleryItems}
+          onBackHome={() =>
+            setStage(
+              returnStageFromGallery === "gallery"
+                ? "landing"
+                : returnStageFromGallery
+            )
+          }
+          onStartBooth={() => setStage("booth")}
+          onDeleteItems={handleDeleteGalleryItems}
+          onClearAll={handleClearGalleryAll}
+          onImportBackup={handleImportGalleryBackup}
         />
       )}
 
@@ -311,6 +591,6 @@ export function PhotoboothStudio() {
         filterId={filterId}
         onUseCandidInSlot={handleUseCandidInSlot}
       />
-    </>
+    </div>
   );
 }

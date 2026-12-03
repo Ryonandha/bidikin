@@ -1,4 +1,9 @@
-import type { FilterId, FrameThemeId, TemplateId } from "./types";
+import type {
+  CapturedPhoto,
+  FilterId,
+  FrameThemeId,
+  TemplateId,
+} from "./types";
 
 export interface ShareMetadata {
   templateId: TemplateId;
@@ -81,6 +86,11 @@ export function buildAnimatedGifFilename(
   return `bidikin-${slug}-${stamp}.gif`;
 }
 
+export function buildBoomerangGifFilename(date: Date = new Date()): string {
+  const stamp = formatFilenameTimestamp(date);
+  return `bidikin-boomerang-${stamp}.gif`;
+}
+
 export function buildSlotGuideFilename(
   templateId: TemplateId = "strip-4"
 ): string {
@@ -134,7 +144,10 @@ export function triggerBlobDownload(blob: Blob, filename: string): void {
   }, 1500);
 }
 
-export function triggerDataUrlDownload(dataUrl: string, filename: string): void {
+export function triggerDataUrlDownload(
+  dataUrl: string,
+  filename: string
+): void {
   const anchor = document.createElement("a");
   anchor.href = dataUrl;
   anchor.download = filename;
@@ -152,6 +165,41 @@ export async function downloadPNG(
   const blob = await canvasToPngBlob(canvas);
   triggerBlobDownload(blob, resolvedFilename);
   return blob;
+}
+
+/**
+ * Downloads raw unframed JPEG captures staggered by ~250ms per file
+ * to prevent browsers from blocking rapid consecutive downloads.
+ */
+export async function downloadRawCapturedPhotos(
+  photos: Array<CapturedPhoto | null>,
+  date: Date = new Date()
+): Promise<number> {
+  const validPhotos = photos.filter((p): p is CapturedPhoto => Boolean(p));
+  if (validPhotos.length === 0) return 0;
+
+  const stamp = formatFilenameTimestamp(date);
+  for (let i = 0; i < validPhotos.length; i++) {
+    const photo = validPhotos[i];
+    const blob = await new Promise<Blob | null>((resolve) =>
+      photo.source.toBlob((b) => resolve(b), "image/jpeg", 0.92)
+    );
+    const filename = `bidikin-raw-${String(photo.slotIndex + 1).padStart(2, "0")}-${stamp}.jpg`;
+    if (blob) {
+      triggerBlobDownload(blob, filename);
+    } else {
+      triggerDataUrlDownload(
+        photo.source.toDataURL("image/jpeg", 0.92),
+        filename
+      );
+    }
+
+    if (i < validPhotos.length - 1) {
+      await new Promise((resolve) => window.setTimeout(resolve, 250));
+    }
+  }
+
+  return validPhotos.length;
 }
 
 /**
@@ -192,7 +240,9 @@ export async function exportStrip(
   };
 }
 
-export function canNativeShareFiles(): boolean {
+export function canNativeShareFiles(
+  mimeType: "image/png" | "image/gif" = "image/png"
+): boolean {
   if (typeof navigator === "undefined" || typeof File === "undefined") {
     return false;
   }
@@ -200,8 +250,9 @@ export function canNativeShareFiles(): boolean {
   if (typeof navigator.canShare !== "function") return true;
 
   try {
-    const probeFile = new File([new Uint8Array([1])], "bidikin.png", {
-      type: "image/png",
+    const ext = mimeType === "image/gif" ? "gif" : "png";
+    const probeFile = new File([new Uint8Array([1])], `bidikin.${ext}`, {
+      type: mimeType,
     });
     return navigator.canShare({ files: [probeFile] });
   } catch {
@@ -209,22 +260,23 @@ export function canNativeShareFiles(): boolean {
   }
 }
 
-export async function shareStripPng(
-  canvas: HTMLCanvasElement,
-  options: { templateId?: TemplateId; title?: string } = {}
+export async function shareFileBlob(
+  blob: Blob,
+  filename: string,
+  title = "Bidikin Photobooth"
 ): Promise<"shared" | "cancelled" | "unsupported"> {
-  if (!canNativeShareFiles()) {
+  const mimeType =
+    blob.type === "image/gif" ? "image/gif" : ("image/png" as const);
+  if (!canNativeShareFiles(mimeType)) {
     return "unsupported";
   }
 
-  const filename = buildDefaultFilename(options.templateId ?? "strip-4");
-  const blob = await canvasToPngBlob(canvas);
-  const file = new File([blob], filename, { type: "image/png" });
+  const file = new File([blob], filename, { type: mimeType });
 
   try {
     await navigator.share({
       files: [file],
-      title: options.title ?? "Bidikin Photostrip",
+      title,
     });
     return "shared";
   } catch (err) {
@@ -233,6 +285,19 @@ export async function shareStripPng(
     }
     throw err;
   }
+}
+
+export async function shareStripPng(
+  canvas: HTMLCanvasElement,
+  options: { templateId?: TemplateId; title?: string } = {}
+): Promise<"shared" | "cancelled" | "unsupported"> {
+  if (!canNativeShareFiles("image/png")) {
+    return "unsupported";
+  }
+
+  const filename = buildDefaultFilename(options.templateId ?? "strip-4");
+  const blob = await canvasToPngBlob(canvas);
+  return shareFileBlob(blob, filename, options.title ?? "Bidikin Photostrip");
 }
 
 /**

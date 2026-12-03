@@ -28,12 +28,26 @@ import {
 } from "../src/lib/photobooth/templates";
 import {
   buildAnimatedGifFilename,
+  buildBoomerangGifFilename,
   buildDefaultFilename,
   buildSlotGuideFilename,
   createNotConfiguredShareProvider,
   exportStrip,
   type ShareProvider,
 } from "../src/lib/photobooth/export-service";
+import { buildPingPongSequence } from "../src/lib/photobooth/boomerang";
+import {
+  buildGalleryBackupFilename,
+  formatRelativeTimeId,
+  mergeGalleryItems,
+  parseGalleryBackup,
+  serializeGalleryBackup,
+} from "../src/lib/photobooth/gallery-store";
+import {
+  DEFAULT_CAMERA_SETTINGS,
+  sanitizeCameraSettings,
+} from "../src/lib/photobooth/settings-config";
+import type { GalleryItem } from "../src/lib/photobooth/types";
 import {
   createEmptyPhotoBuffer,
   getPhotosForTemplate,
@@ -692,5 +706,133 @@ test("loadPhotoFromFile rejects non-image uploads cleanly", async () => {
     /not a supported image file/
   );
 });
+
+test("buildPingPongSequence produces 10-frame ping-pong loop from 6 frames and formats boomerang filename", () => {
+  assert.deepEqual(buildPingPongSequence([0, 1, 2, 3, 4, 5]), [
+    0, 1, 2, 3, 4, 5, 4, 3, 2, 1,
+  ]);
+  assert.equal(buildPingPongSequence([0, 1, 2, 3, 4, 5]).length, 10);
+  assert.deepEqual(buildPingPongSequence(["a", "b"]), ["a", "b"]);
+  assert.deepEqual(buildPingPongSequence(["only"]), ["only"]);
+
+  const sampleDate = new Date(2026, 11, 3, 15, 5);
+  assert.equal(
+    buildBoomerangGifFilename(sampleDate),
+    "bidikin-boomerang-20261203-1505.gif"
+  );
+});
+
+test("gallery backup serializes, validates, deduplicates on merge, and formats relative timestamps", () => {
+  const sampleA: GalleryItem = {
+    id: "mem-1",
+    createdAt: "2026-12-03T08:00:00.000Z",
+    layoutId: "strip-4",
+    mimeType: "image/png",
+    caption: "BIDIKIN",
+    themeId: "warm-paper",
+    dataUrl: "data:image/png;base64,AAAA",
+    thumbnailDataUrl: "data:image/jpeg;base64,BBBB",
+    width: 1200,
+    height: 3600,
+  };
+  const sampleB: GalleryItem = {
+    id: "mem-2",
+    createdAt: "2026-12-03T09:00:00.000Z",
+    layoutId: "boomerang",
+    mimeType: "image/gif",
+    caption: "BOOMERANG",
+    themeId: "paper-white",
+    dataUrl: "data:image/gif;base64,CCCC",
+    thumbnailDataUrl: "data:image/gif;base64,CCCC",
+    width: 540,
+    height: 540,
+  };
+
+  assert.equal(
+    buildGalleryBackupFilename(new Date(2026, 11, 3)),
+    "bidikin-gallery-backup-20261203.json"
+  );
+
+  const json = serializeGalleryBackup([sampleA, sampleB]);
+  const parsed = parseGalleryBackup(json);
+  assert.equal(parsed.items.length, 2);
+  assert.equal(parsed.skippedInvalid, 0);
+
+  // Merge incoming [sampleA (duplicate), sampleB (new)] into [sampleA]
+  const merged = mergeGalleryItems([sampleA], [sampleA, sampleB]);
+  assert.equal(merged.addedCount, 1);
+  assert.equal(merged.skippedDuplicates, 1);
+  assert.equal(merged.merged.length, 2);
+  // Sorted newest first
+  assert.equal(merged.merged[0].id, "mem-2");
+
+  // Reject malformed or unsupported backup versions
+  assert.throws(() => parseGalleryBackup("{bad"), /JSON yang valid/);
+  assert.throws(
+    () => parseGalleryBackup(JSON.stringify({ version: 99, items: [] })),
+    /Versi backup tidak didukung/
+  );
+
+  // Corrupt entry skipped safely without crashing valid entries
+  const mixed = parseGalleryBackup(
+    JSON.stringify({
+      version: 1,
+      items: [sampleA, { id: "", bad: true }],
+    })
+  );
+  assert.equal(mixed.items.length, 1);
+  assert.equal(mixed.skippedInvalid, 1);
+
+  const now = new Date("2026-12-03T09:05:00.000Z");
+  assert.equal(formatRelativeTimeId("2026-12-03T09:04:40.000Z", now), "Barusan");
+  assert.equal(
+    formatRelativeTimeId("2026-12-03T09:00:00.000Z", now),
+    "5 mnt lalu"
+  );
+});
+
+test("camera settings defaults and sanitization handle Wave 2 fields and system reduced motion", () => {
+  assert.deepEqual(DEFAULT_CAMERA_SETTINGS, {
+    countdownSeconds: 3,
+    defaultFacingMode: "user",
+    mirrorSelfie: true,
+    showGrid: false,
+    soundEnabled: true,
+    virtualFlash: false,
+    autoSaveRaw: false,
+    darkroomMode: false,
+    reduceMotion: false,
+    voiceCountdown: false,
+    hapticFeedback: true,
+  });
+
+  // Syncs reduceMotion from OS preference when not stored
+  const withOsReduced = sanitizeCameraSettings(null, true);
+  assert.equal(withOsReduced.reduceMotion, true);
+  assert.equal(withOsReduced.hapticFeedback, true);
+
+  // Validates invalid fields cleanly while preserving valid overrides
+  const sanitized = sanitizeCameraSettings(
+    {
+      countdownSeconds: 99,
+      defaultFacingMode: "environment",
+      autoSaveRaw: true,
+      darkroomMode: true,
+      reduceMotion: false,
+      voiceCountdown: true,
+      hapticFeedback: false,
+    },
+    true
+  );
+
+  assert.equal(sanitized.countdownSeconds, 3);
+  assert.equal(sanitized.defaultFacingMode, "environment");
+  assert.equal(sanitized.autoSaveRaw, true);
+  assert.equal(sanitized.darkroomMode, true);
+  assert.equal(sanitized.reduceMotion, false);
+  assert.equal(sanitized.voiceCountdown, true);
+  assert.equal(sanitized.hapticFeedback, false);
+});
+
 
 

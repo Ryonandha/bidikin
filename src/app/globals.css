@@ -1,10 +1,49 @@
 @import "tailwindcss";
 
 :root {
-  --background: #f7f6f2;
-  --foreground: #18181b;
-  --border-hairline: #e5e2dc;
-  --accent-shutter: #d94826;
+  --studio-bg: #f7f6f2;
+  --studio-surface: #fbfbf9;
+  --studio-elevated: #ffffff;
+  --studio-well: #efece5;
+  --studio-well-alt: #f3f1eb;
+  --studio-border: #e5e2dc;
+  --studio-border-strong: #cfcac0;
+  --studio-ink: #18181b;
+  --studio-muted: #6b6b70;
+  --studio-accent: #d94826;
+  --studio-accent-hover: #c23e1e;
+  --studio-btn-bg: #18181b;
+  --studio-btn-ink: #f7f6f2;
+  --studio-btn-hover: #2e2e33;
+  --studio-card-inset: #e9e4d9;
+
+  --background: var(--studio-bg);
+  --foreground: var(--studio-ink);
+  --border-hairline: var(--studio-border);
+  --accent-shutter: var(--studio-accent);
+}
+
+.darkroom {
+  --studio-bg: #121214;
+  --studio-surface: #1b1b1f;
+  --studio-elevated: #222227;
+  --studio-well: #161619;
+  --studio-well-alt: #24242a;
+  --studio-border: #2c2c32;
+  --studio-border-strong: #3e3e47;
+  --studio-ink: #f4f3ee;
+  --studio-muted: #a1a1aa;
+  --studio-accent: #e85d3f;
+  --studio-accent-hover: #d44d30;
+  --studio-btn-bg: #f4f3ee;
+  --studio-btn-ink: #121214;
+  --studio-btn-hover: #dcdad2;
+  --studio-card-inset: #26262d;
+
+  --background: var(--studio-bg);
+  --foreground: var(--studio-ink);
+  --border-hairline: var(--studio-border);
+  --accent-shutter: var(--studio-accent);
 }
 
 @theme inline {
@@ -15,8 +54,8 @@
 }
 
 body {
-  background-color: var(--background);
-  color: var(--foreground);
+  background-color: var(--studio-bg);
+  color: var(--studio-ink);
 }
 
 @keyframes studio-flash {
@@ -48,6 +87,14 @@ body {
 
 .print-slide-reveal {
   animation: paper-print-reveal 480ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.reduce-motion *,
+.reduce-motion *::before,
+.reduce-motion *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

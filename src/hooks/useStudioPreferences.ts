@@ -1,27 +1,30 @@
 "use client";
 
 import { useCallback, useSyncExternalStore } from "react";
-import type { CameraSettings, FrameThemeId } from "@/lib/photobooth";
+import {
+  DEFAULT_CAMERA_SETTINGS,
+  sanitizeCameraSettings,
+  type CameraSettings,
+  type FrameThemeId,
+} from "@/lib/photobooth";
 
 const SETTINGS_STORAGE_KEY = "bidikin:camera-settings:v1";
 const RECENT_FRAMES_STORAGE_KEY = "bidikin:recent-frames:v1";
 const STORAGE_CHANGE_EVENT = "bidikin-prefs-change";
 
-export const DEFAULT_CAMERA_SETTINGS: CameraSettings = {
-  countdownSeconds: 3,
-  defaultFacingMode: "user",
-  mirrorSelfie: true,
-  showGrid: false,
-  soundEnabled: true,
-  virtualFlash: false,
-};
-
 const EMPTY_RECENT: FrameThemeId[] = [];
 
-let cachedSettingsRaw: string | null = null;
+let cachedSettingsKey = "";
 let cachedSettingsParsed: CameraSettings = DEFAULT_CAMERA_SETTINGS;
 let cachedRecentRaw: string | null = null;
 let cachedRecentParsed: FrameThemeId[] = EMPTY_RECENT;
+
+function getSystemReducedMotion(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
 
 function subscribePrefs(onStoreChange: () => void): () => void {
   if (typeof window === "undefined") return () => {};
@@ -29,47 +32,35 @@ function subscribePrefs(onStoreChange: () => void): () => void {
   const handler = () => onStoreChange();
   window.addEventListener("storage", handler);
   window.addEventListener(STORAGE_CHANGE_EVENT, handler);
+
+  const mq =
+    typeof window.matchMedia === "function"
+      ? window.matchMedia("(prefers-reduced-motion: reduce)")
+      : null;
+  mq?.addEventListener?.("change", handler);
+
   return () => {
     window.removeEventListener("storage", handler);
     window.removeEventListener(STORAGE_CHANGE_EVENT, handler);
+    mq?.removeEventListener?.("change", handler);
   };
 }
 
 function getCameraSettingsSnapshot(): CameraSettings {
   if (typeof window === "undefined") return DEFAULT_CAMERA_SETTINGS;
+  const sysReduced = getSystemReducedMotion();
   try {
     const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
-    if (!raw) return DEFAULT_CAMERA_SETTINGS;
-    if (raw === cachedSettingsRaw) return cachedSettingsParsed;
+    const cacheKey = `${raw ?? "null"}|${sysReduced}`;
+    if (cacheKey === cachedSettingsKey) return cachedSettingsParsed;
 
-    const parsed = JSON.parse(raw) as Partial<CameraSettings>;
-    const normalized: CameraSettings = {
-      countdownSeconds: parsed.countdownSeconds === 5 ? 5 : 3,
-      defaultFacingMode:
-        parsed.defaultFacingMode === "environment" ? "environment" : "user",
-      mirrorSelfie:
-        typeof parsed.mirrorSelfie === "boolean"
-          ? parsed.mirrorSelfie
-          : DEFAULT_CAMERA_SETTINGS.mirrorSelfie,
-      showGrid:
-        typeof parsed.showGrid === "boolean"
-          ? parsed.showGrid
-          : DEFAULT_CAMERA_SETTINGS.showGrid,
-      soundEnabled:
-        typeof parsed.soundEnabled === "boolean"
-          ? parsed.soundEnabled
-          : DEFAULT_CAMERA_SETTINGS.soundEnabled,
-      virtualFlash:
-        typeof parsed.virtualFlash === "boolean"
-          ? parsed.virtualFlash
-          : DEFAULT_CAMERA_SETTINGS.virtualFlash,
-    };
-
-    cachedSettingsRaw = raw;
+    const parsed = raw ? JSON.parse(raw) : null;
+    const normalized = sanitizeCameraSettings(parsed, sysReduced);
+    cachedSettingsKey = cacheKey;
     cachedSettingsParsed = normalized;
     return normalized;
   } catch {
-    return DEFAULT_CAMERA_SETTINGS;
+    return sanitizeCameraSettings(null, sysReduced);
   }
 }
 
@@ -114,23 +105,21 @@ export function useCameraSettings() {
     getServerSettingsSnapshot
   );
 
-  const updateSettings = useCallback(
-    (patch: Partial<CameraSettings>) => {
-      if (typeof window === "undefined") return;
-      const current = getCameraSettingsSnapshot();
-      const next: CameraSettings = { ...current, ...patch };
-      try {
-        const serialized = JSON.stringify(next);
-        cachedSettingsRaw = serialized;
-        cachedSettingsParsed = next;
-        window.localStorage.setItem(SETTINGS_STORAGE_KEY, serialized);
-        notifyPrefsChanged();
-      } catch {
-        // Ignore storage quota errors
-      }
-    },
-    []
-  );
+  const updateSettings = useCallback((patch: Partial<CameraSettings>) => {
+    if (typeof window === "undefined") return;
+    const sysReduced = getSystemReducedMotion();
+    const current = getCameraSettingsSnapshot();
+    const next = sanitizeCameraSettings({ ...current, ...patch }, sysReduced);
+    try {
+      const serialized = JSON.stringify(next);
+      cachedSettingsKey = `${serialized}|${sysReduced}`;
+      cachedSettingsParsed = next;
+      window.localStorage.setItem(SETTINGS_STORAGE_KEY, serialized);
+      notifyPrefsChanged();
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
 
   return { settings, updateSettings };
 }

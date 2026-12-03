@@ -1,6 +1,6 @@
 /**
- * Synthesizes tactile studio audio cues (countdown tick and mechanical shutter)
- * purely via Web Audio API with zero external audio assets.
+ * Synthesizes tactile studio audio cues (countdown tick, Indonesian voice countdown,
+ * mechanical shutter, and mobile haptics) purely via Web APIs with zero external assets.
  */
 
 let sharedAudioContext: AudioContext | null = null;
@@ -60,8 +60,67 @@ export function playCountdownTick(isLastSecond = false): void {
   }
 }
 
-function triggerCurtainClick(ctx: AudioContext, startTime: number, level: number): void {
-  // Crisp filtered noise burst for mechanical shutter curtain
+const INDONESIAN_COUNTDOWN_WORDS: Record<number, string> = {
+  5: "Lima",
+  4: "Empat",
+  3: "Tiga",
+  2: "Dua",
+  1: "Satu",
+};
+
+export function speakCountdownNumber(secondsRemaining: number): void {
+  try {
+    if (
+      typeof window === "undefined" ||
+      !("speechSynthesis" in window) ||
+      typeof SpeechSynthesisUtterance === "undefined"
+    ) {
+      return;
+    }
+
+    const spokenText =
+      INDONESIAN_COUNTDOWN_WORDS[secondsRemaining] ?? String(secondsRemaining);
+    window.speechSynthesis.cancel();
+
+    const utterance = new SpeechSynthesisUtterance(spokenText);
+    utterance.lang = "id-ID";
+    utterance.rate = 1.05;
+    utterance.pitch = 1.0;
+    utterance.volume = 0.9;
+    window.speechSynthesis.speak(utterance);
+  } catch {
+    // Voice synthesis is optional; fail silently if blocked or unsupported
+  }
+}
+
+export function cancelVoiceCountdown(): void {
+  try {
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+  } catch {
+    // Ignore speech synthesis errors
+  }
+}
+
+export function triggerHapticFeedback(durationMs = 35): void {
+  try {
+    if (
+      typeof navigator !== "undefined" &&
+      typeof navigator.vibrate === "function"
+    ) {
+      navigator.vibrate(durationMs);
+    }
+  } catch {
+    // Ignore vibration errors on unsupported platforms
+  }
+}
+
+function triggerCurtainClick(
+  ctx: AudioContext,
+  startTime: number,
+  level: number
+): void {
   const sampleCount = Math.floor(ctx.sampleRate * 0.028);
   const noiseBuffer = ctx.createBuffer(1, sampleCount, ctx.sampleRate);
   const channel = noiseBuffer.getChannelData(0);
@@ -88,7 +147,6 @@ function triggerCurtainClick(ctx: AudioContext, startTime: number, level: number
   noiseGain.connect(ctx.destination);
   noiseSource.start(startTime);
 
-  // Subtle mechanical body thump
   const thumpOsc = ctx.createOscillator();
   const thumpGain = ctx.createGain();
   thumpOsc.type = "triangle";
@@ -110,7 +168,6 @@ export function playShutterClick(): void {
     if (!ctx) return;
 
     const now = ctx.currentTime;
-    // Two-stage leaf/curtain click: opening curtain + closing curtain ~48ms later
     triggerCurtainClick(ctx, now, 0.34);
     triggerCurtainClick(ctx, now + 0.048, 0.22);
   } catch {
