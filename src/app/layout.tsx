@@ -13,9 +13,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Atelier Booth — Client-Side Analog Photobooth",
+  title: "Jepretin — Online Photobooth",
   description:
-    "Fast, tactile, zero-backend online photobooth with live film presets, auto-capture countdown, and high-resolution PNG strip export.",
+    "Fast, tactile, zero-backend online photobooth with live film presets, custom photostrip designs, and high-resolution PNG export.",
 };
 
 export default function RootLayout({

@@ -1,8 +1,10 @@
 import { applyFilterToImageData } from "./filters";
-import { getFrameTheme } from "./templates";
+import { getFrameTheme, resolveThemeOverlayUrl } from "./templates";
 import type {
   CapturedPhoto,
   FilterId,
+  OverlayLoadStatus,
+  PhotoboothTemplate,
   SlotConfig,
   StripRenderOptions,
 } from "./types";
@@ -19,6 +21,14 @@ export type DrawableImageSource =
   | HTMLImageElement
   | HTMLCanvasElement
   | ImageBitmap;
+
+type OverlayCacheEntry =
+  | { status: "loading"; promise: Promise<HTMLImageElement | null> }
+  | { status: "loaded"; image: HTMLImageElement }
+  | { status: "error" };
+
+const overlayImageCache = new Map<string, OverlayCacheEntry>();
+let cachedGrainTile: HTMLCanvasElement | null = null;
 
 /**
  * Pure geometry helper computing center-crop coordinates (CSS object-fit: cover).
@@ -155,6 +165,51 @@ export function captureVideoFrame(
   };
 }
 
+export function clearOverlayCache(src?: string): void {
+  if (src) {
+    overlayImageCache.delete(src);
+    return;
+  }
+  overlayImageCache.clear();
+}
+
+export function ensureOverlayImage(
+  src: string
+): Promise<HTMLImageElement | null> {
+  if (typeof Image === "undefined") {
+    return Promise.resolve(null);
+  }
+
+  const existing = overlayImageCache.get(src);
+  if (existing) {
+    if (existing.status === "loaded") return Promise.resolve(existing.image);
+    if (existing.status === "error") return Promise.resolve(null);
+    return existing.promise;
+  }
+
+  const promise = new Promise<HTMLImageElement | null>((resolve) => {
+    const img = new Image();
+    if (!src.startsWith("blob:") && !src.startsWith("data:")) {
+      img.crossOrigin = "anonymous";
+    }
+
+    img.onload = () => {
+      overlayImageCache.set(src, { status: "loaded", image: img });
+      resolve(img);
+    };
+
+    img.onerror = () => {
+      overlayImageCache.set(src, { status: "error" });
+      resolve(null);
+    };
+
+    img.src = src;
+  });
+
+  overlayImageCache.set(src, { status: "loading", promise });
+  return promise;
+}
+
 function drawRoundedRectPath(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -177,35 +232,44 @@ function drawRoundedRectPath(
   ctx.closePath();
 }
 
-/**
- * Deterministic PRNG for organic yet repeatable subtle analog film grain.
- */
-function applySubtleFilmGrain(
-  imageData: ImageData,
-  intensity = 10
-): ImageData {
-  const data = imageData.data;
+function getGrainTileCanvas(): HTMLCanvasElement | null {
+  if (typeof document === "undefined") return null;
+  if (cachedGrainTile) return cachedGrainTile;
+
+  const size = 160;
+  const tile = document.createElement("canvas");
+  tile.width = size;
+  tile.height = size;
+  const tileCtx = tile.getContext("2d");
+  if (!tileCtx) return null;
+
+  const imgData = tileCtx.createImageData(size, size);
+  const data = imgData.data;
   let seed = 1337;
+
   for (let i = 0; i < data.length; i += 4) {
-    // Fast xorshift32 noise
     seed ^= seed << 13;
     seed ^= seed >>> 17;
     seed ^= seed << 5;
-    const noise = ((seed & 0xff) / 255 - 0.5) * 2 * intensity;
+    const isLight = (seed & 1) === 0;
+    const alpha = 6 + ((seed >>> 1) & 0x0f); // subtle 6..21 alpha grain
 
-    data[i] = Math.max(0, Math.min(255, data[i] + noise));
-    data[i + 1] = Math.max(0, Math.min(255, data[i + 1] + noise));
-    data[i + 2] = Math.max(0, Math.min(255, data[i + 2] + noise));
+    data[i] = isLight ? 255 : 16;
+    data[i + 1] = isLight ? 255 : 16;
+    data[i + 2] = isLight ? 255 : 18;
+    data[i + 3] = alpha;
   }
-  return imageData;
+
+  tileCtx.putImageData(imgData, 0, 0);
+  cachedGrainTile = tile;
+  return tile;
 }
 
 function renderPhotoIntoScratchCanvas(
   photo: CapturedPhoto,
   targetWidth: number,
   targetHeight: number,
-  filter: FilterId,
-  filmGrain: boolean
+  filter: FilterId
 ): HTMLCanvasElement {
   const scratch = document.createElement("canvas");
   scratch.width = targetWidth;
@@ -218,14 +282,9 @@ function renderPhotoIntoScratchCanvas(
   scratchCtx.imageSmoothingQuality = "high";
   drawImageCover(scratchCtx, photo.source, 0, 0, targetWidth, targetHeight);
 
-  if (filter !== "original" || filmGrain) {
+  if (filter !== "original") {
     const imgData = scratchCtx.getImageData(0, 0, targetWidth, targetHeight);
-    if (filter !== "original") {
-      applyFilterToImageData(imgData, filter);
-    }
-    if (filmGrain) {
-      applySubtleFilmGrain(imgData, 9);
-    }
+    applyFilterToImageData(imgData, filter);
     scratchCtx.putImageData(imgData, 0, 0);
   }
 
@@ -263,54 +322,535 @@ function drawEmptySlotPlaceholder(
   ctx.strokeStyle = borderColor;
   ctx.stroke();
 
-  // Corner viewfinder tick marks
-  const tickLen = Math.max(10, 28 * scale);
-  const inset = Math.max(12, 32 * scale);
+  const tickLen = Math.max(8, 28 * scale);
+  const inset = Math.max(8, 32 * scale);
   ctx.strokeStyle = mutedTextColor;
   ctx.globalAlpha = 0.45;
   ctx.lineWidth = Math.max(1, 2 * scale);
   ctx.beginPath();
-  // Top-left
   ctx.moveTo(x + inset, y + inset + tickLen);
   ctx.lineTo(x + inset, y + inset);
   ctx.lineTo(x + inset + tickLen, y + inset);
-  // Top-right
+
   ctx.moveTo(x + w - inset - tickLen, y + inset);
   ctx.lineTo(x + w - inset, y + inset);
   ctx.lineTo(x + w - inset, y + inset + tickLen);
-  // Bottom-left
+
   ctx.moveTo(x + inset, y + h - inset - tickLen);
   ctx.lineTo(x + inset, y + h - inset);
   ctx.lineTo(x + inset + tickLen, y + h - inset);
-  // Bottom-right
+
   ctx.moveTo(x + w - inset - tickLen, y + h - inset);
   ctx.lineTo(x + w - inset, y + h - inset);
   ctx.lineTo(x + w - inset, y + h - inset - tickLen);
   ctx.stroke();
 
-  // Frame number centered in monospace
   ctx.globalAlpha = 0.72;
   ctx.fillStyle = mutedTextColor;
-  ctx.font = `500 ${Math.max(14, Math.round(44 * scale))}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
+  ctx.font = `500 ${Math.max(11, Math.round(44 * scale))}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.fillText(String(slot.index + 1).padStart(2, "0"), x + w / 2, y + h / 2);
   ctx.restore();
 }
 
+function drawGinghamBackground(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  scale: number
+): void {
+  ctx.save();
+  ctx.fillStyle = "#FBF9F4";
+  ctx.fillRect(0, 0, width, height);
+
+  const cell = Math.max(8, Math.round(52 * scale));
+  ctx.fillStyle = "rgba(218, 208, 191, 0.36)";
+  for (let x = 0; x < width; x += cell * 2) {
+    ctx.fillRect(x, 0, cell, height);
+  }
+  for (let y = 0; y < height; y += cell * 2) {
+    ctx.fillRect(0, y, width, cell);
+  }
+  ctx.restore();
+}
+
+function drawEditorialBackgroundGrid(
+  ctx: CanvasRenderingContext2D,
+  template: PhotoboothTemplate,
+  canvasWidth: number,
+  canvasHeight: number,
+  scale: number
+): void {
+  ctx.save();
+  const margin = Math.round(28 * scale);
+  ctx.strokeStyle = "#DED9CD";
+  ctx.lineWidth = Math.max(1, 1.5 * scale);
+  ctx.strokeRect(
+    margin,
+    margin,
+    canvasWidth - margin * 2,
+    canvasHeight - margin * 2
+  );
+
+  // Subtle vertical axis guide down center
+  ctx.strokeStyle = "rgba(207, 201, 188, 0.45)";
+  ctx.lineWidth = Math.max(1, scale);
+  ctx.beginPath();
+  ctx.moveTo(canvasWidth / 2, margin);
+  ctx.lineTo(canvasWidth / 2, canvasHeight - margin);
+  ctx.stroke();
+
+  // Horizontal slot alignment lines
+  for (const slot of template.slots) {
+    const sy = Math.round(slot.y * scale);
+    ctx.beginPath();
+    ctx.moveTo(margin, sy);
+    ctx.lineTo(canvasWidth - margin, sy);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawFilm35mmForeground(
+  ctx: CanvasRenderingContext2D,
+  template: PhotoboothTemplate,
+  canvasWidth: number,
+  canvasHeight: number,
+  scale: number
+): void {
+  ctx.save();
+  const isPostcard = template.id === "grid-2x2";
+  const holeW = Math.max(3, Math.round((isPostcard ? 34 : 30) * scale));
+  const holeH = Math.max(4, Math.round((isPostcard ? 48 : 42) * scale));
+  const holeRadius = Math.max(1, Math.round(6 * scale));
+  const stepY = Math.max(8, Math.round(86 * scale));
+  const leftX = Math.round((isPostcard ? 22 : 18) * scale);
+  const rightX = canvasWidth - leftX - holeW;
+
+  // Punched white sprocket holes along both vertical edges
+  for (let y = Math.round(32 * scale); y < canvasHeight - holeH - Math.round(24 * scale); y += stepY) {
+    for (const hx of [leftX, rightX]) {
+      drawRoundedRectPath(ctx, hx, y, holeW, holeH, holeRadius);
+      ctx.fillStyle = "#F4F2EC";
+      ctx.fill();
+      ctx.strokeStyle = "#2E2E33";
+      ctx.lineWidth = Math.max(0.75, 1.5 * scale);
+      ctx.stroke();
+    }
+  }
+
+  // Amber film rebate markings & frame numbers (01A..04A)
+  const amber = "#E89B3C";
+  ctx.fillStyle = amber;
+  const markFontSize = Math.max(7, Math.round(18 * scale));
+  ctx.font = `700 ${markFontSize}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
+
+  // Top edge film stock badge
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillText(
+    "JEPRETIN 400",
+    Math.round(template.slots[0].x * scale),
+    Math.round(26 * scale)
+  );
+  ctx.textAlign = "right";
+  ctx.fillText(
+    "SAFETY FILM · 35MM",
+    Math.round((template.footer.x + template.footer.width) * scale),
+    Math.round(26 * scale)
+  );
+
+  // Frame index numbers just above each slot
+  for (const slot of template.slots) {
+    const sx = Math.round(slot.x * scale);
+    const labelY = Math.round((slot.y - 16) * scale);
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(`▲ 0${slot.index + 1}A`, sx, labelY);
+  }
+
+  ctx.restore();
+}
+
+function drawEditorialForeground(
+  ctx: CanvasRenderingContext2D,
+  template: PhotoboothTemplate,
+  canvasWidth: number,
+  canvasHeight: number,
+  scale: number
+): void {
+  ctx.save();
+  const margin = Math.round(28 * scale);
+  const tick = Math.max(5, Math.round(14 * scale));
+
+  // Corner registration crosshairs
+  ctx.strokeStyle = "#18181B";
+  ctx.lineWidth = Math.max(1, 2 * scale);
+  const corners = [
+    [margin, margin],
+    [canvasWidth - margin, margin],
+    [margin, canvasHeight - margin],
+    [canvasWidth - margin, canvasHeight - margin],
+  ];
+  for (const [cx, cy] of corners) {
+    ctx.beginPath();
+    ctx.moveTo(cx - tick, cy);
+    ctx.lineTo(cx + tick, cy);
+    ctx.moveTo(cx, cy - tick);
+    ctx.lineTo(cx, cy + tick);
+    ctx.stroke();
+  }
+
+  // Top editorial metadata strip
+  const labelSize = Math.max(7, Math.round(18 * scale));
+  ctx.fillStyle = "#6B6860";
+  ctx.font = `600 ${labelSize}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
+  ctx.textBaseline = "middle";
+  ctx.textAlign = "left";
+  ctx.fillText(
+    "ARCHIVE // SER. 04",
+    Math.round(template.slots[0].x * scale),
+    Math.round(26 * scale)
+  );
+  ctx.textAlign = "right";
+  ctx.fillText(
+    `${template.dimensions.width}×${template.dimensions.height}`,
+    Math.round((template.footer.x + template.footer.width) * scale),
+    Math.round(26 * scale)
+  );
+
+  // Frame FIG labels & studio red dot on first slot
+  for (const slot of template.slots) {
+    const sx = Math.round(slot.x * scale);
+    const labelY = Math.round((slot.y - 15) * scale);
+    ctx.fillStyle = slot.index === 0 ? "#D94826" : "#6B6860";
+    ctx.textAlign = "left";
+    ctx.fillText(`FIG. ${String(slot.index + 1).padStart(2, "0")}`, sx, labelY);
+  }
+
+  ctx.restore();
+}
+
+function drawVectorBarcode(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  color: string
+): void {
+  // Deterministic Code-128 style bar pattern encoding "JEPRETIN-04"
+  const weights = [
+    2, 1, 1, 2, 3, 1, 1, 2, 2, 1, 3, 1, 1, 1, 2, 2, 1, 2, 1, 3, 1, 2, 2, 1, 1,
+    2, 3, 1, 2, 1, 1, 2, 1, 1, 3, 2, 1, 2, 1, 2, 2, 1, 3, 1, 1, 2, 2, 1, 1, 3,
+    2, 1, 1, 2, 1, 2, 3, 1, 1, 2, 2, 1, 2, 1, 3, 1, 1, 2,
+  ];
+  const totalUnits = weights.reduce((acc, w) => acc + w, 0);
+  const unitW = width / totalUnits;
+
+  ctx.save();
+  ctx.fillStyle = color;
+  let cursor = x;
+  for (let i = 0; i < weights.length; i++) {
+    const barW = weights[i] * unitW;
+    if (i % 2 === 0) {
+      ctx.fillRect(cursor, y, Math.max(0.75, barW), height);
+    }
+    cursor += barW;
+  }
+  ctx.restore();
+}
+
+function drawThermalReceiptForeground(
+  ctx: CanvasRenderingContext2D,
+  template: PhotoboothTemplate,
+  scale: number
+): void {
+  ctx.save();
+  const footerX = Math.round(template.footer.x * scale);
+  const footerY = Math.round(template.footer.y * scale);
+  const footerW = Math.round(template.footer.width * scale);
+  const footerH = Math.round(template.footer.height * scale);
+  const isPostcard = template.id === "grid-2x2";
+
+  // Top receipt header
+  ctx.fillStyle = "#1A1A1D";
+  ctx.font = `600 ${Math.max(7, Math.round(20 * scale))}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(
+    "*** JEPRETIN THERMAL STUDIO ***",
+    footerX + footerW / 2,
+    Math.round(30 * scale)
+  );
+
+  // Dashed perforated rules between slots & footer
+  ctx.strokeStyle = "#8B8980";
+  ctx.lineWidth = Math.max(1, 1.5 * scale);
+  ctx.setLineDash([Math.max(4, 10 * scale), Math.max(3, 8 * scale)]);
+
+  const topRuleY = Math.round(52 * scale);
+  ctx.beginPath();
+  ctx.moveTo(footerX, topRuleY);
+  ctx.lineTo(footerX + footerW, topRuleY);
+  ctx.stroke();
+
+  const footerRuleY = footerY + Math.round(18 * scale);
+  ctx.beginPath();
+  ctx.moveTo(footerX, footerRuleY);
+  ctx.lineTo(footerX + footerW, footerRuleY);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Receipt item line & barcode
+  const metaFontSize = Math.max(7, Math.round(22 * scale));
+  ctx.font = `600 ${metaFontSize}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
+  ctx.fillStyle = "#1A1A1D";
+  ctx.textBaseline = "middle";
+
+  if (isPostcard) {
+    ctx.textAlign = "left";
+    ctx.fillText(
+      "ITEM: 04 FRAMES   QTY: 01",
+      footerX,
+      footerY + Math.round(58 * scale)
+    );
+
+    const barcodeW = Math.round(480 * scale);
+    const barcodeH = Math.round(88 * scale);
+    drawVectorBarcode(
+      ctx,
+      footerX + footerW - barcodeW,
+      footerY + Math.round((footerH - barcodeH) * 0.56),
+      barcodeW,
+      barcodeH,
+      "#1A1A1D"
+    );
+  } else {
+    const lineY = footerY + Math.round(50 * scale);
+    ctx.textAlign = "left";
+    ctx.fillText("ITEM: 04 FRAMES", footerX, lineY);
+    ctx.textAlign = "right";
+    ctx.fillText("QTY: 01 STRIP", footerX + footerW, lineY);
+
+    const barcodeW = Math.round(footerW * 0.68);
+    const barcodeH = Math.round(58 * scale);
+    const barcodeX = footerX + Math.round((footerW - barcodeW) / 2);
+    const barcodeY = footerY + Math.round(82 * scale);
+    drawVectorBarcode(ctx, barcodeX, barcodeY, barcodeW, barcodeH, "#1A1A1D");
+  }
+
+  ctx.restore();
+}
+
+function drawGinghamFooterMat(
+  ctx: CanvasRenderingContext2D,
+  template: PhotoboothTemplate,
+  scale: number
+): void {
+  const footerX = Math.round(template.footer.x * scale);
+  const footerY = Math.round(template.footer.y * scale);
+  const footerW = Math.round(template.footer.width * scale);
+  const footerH = Math.round(template.footer.height * scale);
+
+  const padY = Math.round(26 * scale);
+  const boxH = Math.max(24, footerH - padY * 2);
+  ctx.save();
+  drawRoundedRectPath(
+    ctx,
+    footerX,
+    footerY + padY,
+    footerW,
+    boxH,
+    Math.round(8 * scale)
+  );
+  ctx.fillStyle = "#FFFFFF";
+  ctx.fill();
+  ctx.strokeStyle = "#DDD6C7";
+  ctx.lineWidth = Math.max(1, 2 * scale);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawFooterTypography(
+  ctx: CanvasRenderingContext2D,
+  options: {
+    template: PhotoboothTemplate;
+    themeId: string;
+    textColor: string;
+    mutedTextColor: string;
+    borderColor: string;
+    caption: string;
+    timestamp: Date;
+    showDateStamp: boolean;
+    hasGraphicMat: boolean;
+    scale: number;
+  }
+): void {
+  const {
+    template,
+    themeId,
+    textColor,
+    mutedTextColor,
+    borderColor,
+    caption,
+    timestamp,
+    showDateStamp,
+    hasGraphicMat,
+    scale,
+  } = options;
+
+  const footerX = Math.round(template.footer.x * scale);
+  const footerY = Math.round(template.footer.y * scale);
+  const footerW = Math.round(template.footer.width * scale);
+  const footerH = Math.round(template.footer.height * scale);
+
+  const trimmedCaption = caption.trim();
+  const displayCaption = (trimmedCaption || template.defaultCaption).toUpperCase();
+  const dateString = formatStripTimestamp(timestamp);
+  const isPostcard = template.id === "grid-2x2";
+  const isThermal = themeId === "thermal-receipt";
+
+  ctx.save();
+
+  // Standard hairline rule for non-thermal, non-mat themes
+  if (!isThermal && !hasGraphicMat) {
+    const ruleY = footerY + Math.round(28 * scale);
+    ctx.strokeStyle = borderColor;
+    ctx.lineWidth = Math.max(1, 2 * scale);
+    ctx.beginPath();
+    ctx.moveTo(footerX, ruleY);
+    ctx.lineTo(footerX + footerW, ruleY);
+    ctx.stroke();
+  }
+
+  if (isPostcard) {
+    if (isThermal) {
+      const capY = footerY + Math.round(134 * scale);
+      const dateY = footerY + Math.round(192 * scale);
+      const maxCapW = Math.max(100, footerW - Math.round(540 * scale));
+
+      ctx.fillStyle = textColor;
+      ctx.font = `700 ${Math.max(10, Math.round(36 * scale))}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(displayCaption, footerX, capY, maxCapW);
+
+      if (showDateStamp) {
+        ctx.fillStyle = mutedTextColor;
+        ctx.font = `500 ${Math.max(9, Math.round(24 * scale))}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
+        ctx.fillText(dateString, footerX, dateY, maxCapW);
+      }
+    } else {
+      const padInset = hasGraphicMat ? Math.round(36 * scale) : 0;
+      const centerY = footerY + footerH * 0.54;
+      const captionMaxWidth = showDateStamp
+        ? Math.max(100, footerW - padInset * 2 - Math.round(560 * scale))
+        : footerW - padInset * 2;
+      ctx.fillStyle = textColor;
+      ctx.font = `600 ${Math.max(12, Math.round(42 * scale))}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(
+        displayCaption,
+        footerX + padInset,
+        centerY,
+        captionMaxWidth
+      );
+
+      if (showDateStamp) {
+        ctx.fillStyle = mutedTextColor;
+        ctx.font = `500 ${Math.max(10, Math.round(28 * scale))}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
+        ctx.textAlign = "right";
+        ctx.textBaseline = "middle";
+        ctx.fillText(
+          `${dateString} · 04 EXP`,
+          footerX + footerW - padInset,
+          centerY
+        );
+      }
+    }
+  } else {
+    if (isThermal) {
+      const captionY = footerY + Math.round(174 * scale);
+      const dateY = footerY + Math.round(216 * scale);
+
+      ctx.fillStyle = textColor;
+      ctx.font = `700 ${Math.max(10, Math.round(32 * scale))}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(
+        displayCaption,
+        footerX + footerW / 2,
+        showDateStamp ? captionY : footerY + Math.round(192 * scale),
+        footerW
+      );
+
+      if (showDateStamp) {
+        ctx.fillStyle = mutedTextColor;
+        ctx.font = `500 ${Math.max(9, Math.round(22 * scale))}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
+        ctx.fillText(dateString, footerX + footerW / 2, dateY, footerW);
+      }
+    } else {
+      const captionY = footerY + footerH * 0.44;
+      const dateY = footerY + footerH * 0.72;
+
+      ctx.fillStyle = textColor;
+      ctx.font = `600 ${Math.max(12, Math.round(40 * scale))}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(
+        displayCaption,
+        footerX + footerW / 2,
+        showDateStamp ? captionY : footerY + footerH * 0.52,
+        footerW
+      );
+
+      if (showDateStamp) {
+        ctx.fillStyle = mutedTextColor;
+        ctx.font = `500 ${Math.max(10, Math.round(26 * scale))}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(dateString, footerX + footerW / 2, dateY);
+      }
+    }
+  }
+
+  ctx.restore();
+}
+
 /**
  * Renders the complete photostrip or postcard grid onto the supplied canvas.
- * Supports scaled live previews (`scale < 1`) and full-resolution export (`scale = 1`).
+ * Layer order:
+ * 1. Base background fill (color or procedural pattern)
+ * 2. Photo slots rendered with drawImageCover + selected film filter
+ * 3. Procedural graphic foreground details OR loaded transparent PNG overlay
+ * 4. Optional subtle film grain
+ * 5. Caption & date stamp (unless hidden for overlays with baked-in text)
  */
 export function renderPhotostrip(
   canvas: HTMLCanvasElement,
   options: StripRenderOptions
 ): HTMLCanvasElement {
   const scale = options.scale ?? 1;
-  const { template, photos, frameColor, filter, filmGrain, caption, timestamp } =
-    options;
+  const {
+    template,
+    photos,
+    filter,
+    filmGrain,
+    caption,
+    timestamp,
+    customOverlayUrl,
+    onOverlayLoaded,
+    onOverlayStatusChange,
+  } = options;
+
+  const themeId = options.frameTheme ?? options.frameColor ?? "warm-paper";
+  const theme = getFrameTheme(themeId);
   const showDateStamp = options.showDateStamp ?? template.footer.showDateStamp;
-  const theme = getFrameTheme(frameColor);
+  const hideTypography =
+    options.hideTypography ?? theme.defaultHideTypography ?? false;
 
   const canvasWidth = Math.round(template.dimensions.width * scale);
   const canvasHeight = Math.round(template.dimensions.height * scale);
@@ -321,11 +861,24 @@ export function renderPhotostrip(
   const ctx = canvas.getContext("2d");
   if (!ctx) return canvas;
 
-  // 1. Frame background
-  ctx.fillStyle = theme.background;
-  ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+  // LAYER 1: Base background fill (color or procedural pattern)
+  if (theme.id === "gingham-soft") {
+    drawGinghamBackground(ctx, canvasWidth, canvasHeight, scale);
+  } else {
+    ctx.fillStyle = theme.background;
+    ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+    if (theme.id === "editorial-grid") {
+      drawEditorialBackgroundGrid(
+        ctx,
+        template,
+        canvasWidth,
+        canvasHeight,
+        scale
+      );
+    }
+  }
 
-  // Subtle paper border hairline on export/preview
+  // Outer hairline paper edge
   ctx.strokeStyle = theme.borderColor;
   ctx.lineWidth = Math.max(1, 2 * scale);
   ctx.strokeRect(
@@ -335,8 +888,34 @@ export function renderPhotostrip(
     canvasHeight - ctx.lineWidth
   );
 
-  // 2. Photo slots
+  // LAYER 2: Photo slots (drawImageCover + selected film filter)
   for (const slot of template.slots) {
+    const x = Math.round(slot.x * scale);
+    const y = Math.round(slot.y * scale);
+    const w = Math.max(1, Math.round(slot.width * scale));
+    const h = Math.max(1, Math.round(slot.height * scale));
+    const radius = Math.round((slot.radius ?? 4) * scale);
+
+    // Optional clean inner photo mat (e.g., Gingham Soft)
+    if (theme.slotMatColor) {
+      const matPad = Math.max(2, Math.round(14 * scale));
+      ctx.save();
+      drawRoundedRectPath(
+        ctx,
+        x - matPad,
+        y - matPad,
+        w + matPad * 2,
+        h + matPad * 2,
+        radius + Math.round(2 * scale)
+      );
+      ctx.fillStyle = theme.slotMatColor;
+      ctx.fill();
+      ctx.strokeStyle = theme.borderColor;
+      ctx.lineWidth = Math.max(1, 1.5 * scale);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     const photo = photos[slot.index] ?? null;
     if (!photo) {
       drawEmptySlotPlaceholder(
@@ -350,19 +929,7 @@ export function renderPhotostrip(
       continue;
     }
 
-    const x = Math.round(slot.x * scale);
-    const y = Math.round(slot.y * scale);
-    const w = Math.max(1, Math.round(slot.width * scale));
-    const h = Math.max(1, Math.round(slot.height * scale));
-    const radius = Math.round((slot.radius ?? 4) * scale);
-
-    const processed = renderPhotoIntoScratchCanvas(
-      photo,
-      w,
-      h,
-      filter,
-      filmGrain
-    );
+    const processed = renderPhotoIntoScratchCanvas(photo, w, h, filter);
 
     ctx.save();
     drawRoundedRectPath(ctx, x, y, w, h, radius);
@@ -370,80 +937,203 @@ export function renderPhotostrip(
     ctx.drawImage(processed, x, y, w, h);
     ctx.restore();
 
-    // Crisp hairline inner frame
     ctx.save();
     drawRoundedRectPath(ctx, x, y, w, h, radius);
-    ctx.strokeStyle = theme.borderColor;
-    ctx.lineWidth = Math.max(1, 1.5 * scale);
+    ctx.strokeStyle =
+      theme.id === "thermal-receipt" ? "#1A1A1D" : theme.borderColor;
+    ctx.lineWidth = Math.max(1, (theme.id === "thermal-receipt" ? 2 : 1.5) * scale);
     ctx.stroke();
     ctx.restore();
   }
 
-  // 3. Footer area (caption + auto-formatted date stamp)
-  const footerX = Math.round(template.footer.x * scale);
-  const footerY = Math.round(template.footer.y * scale);
-  const footerW = Math.round(template.footer.width * scale);
-  const footerH = Math.round(template.footer.height * scale);
-
-  const trimmedCaption = caption.trim();
-  const displayCaption = trimmedCaption || template.defaultCaption;
-  const dateString = formatStripTimestamp(timestamp);
-  const isPostcard = template.id === "grid-2x2";
-
-  ctx.save();
-  // Hairline rule at top of footer
-  const ruleY = footerY + Math.round(28 * scale);
-  ctx.strokeStyle = theme.borderColor;
-  ctx.lineWidth = Math.max(1, 2 * scale);
-  ctx.beginPath();
-  ctx.moveTo(footerX, ruleY);
-  ctx.lineTo(footerX + footerW, ruleY);
-  ctx.stroke();
-
-  if (isPostcard) {
-    // 2x2 postcard footer: caption left, date stamp + frame mark right
-    const centerY = footerY + footerH * 0.56;
-    const captionMaxWidth = showDateStamp
-      ? Math.max(100, footerW - Math.round(560 * scale))
-      : footerW;
-    ctx.fillStyle = theme.textColor;
-    ctx.font = `600 ${Math.max(12, Math.round(42 * scale))}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
-    ctx.textAlign = "left";
-    ctx.textBaseline = "middle";
-    ctx.fillText(displayCaption.toUpperCase(), footerX, centerY, captionMaxWidth);
-
-    if (showDateStamp) {
-      ctx.fillStyle = theme.mutedTextColor;
-      ctx.font = `500 ${Math.max(10, Math.round(28 * scale))}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
-      ctx.textAlign = "right";
-      ctx.textBaseline = "middle";
-      ctx.fillText(`${dateString} · 04 EXP`, footerX + footerW, centerY);
+  // LAYER 3: Procedural graphic details OR full-bleed transparent PNG overlay
+  if (theme.kind === "graphic") {
+    switch (theme.id) {
+      case "film-35mm":
+        drawFilm35mmForeground(ctx, template, canvasWidth, canvasHeight, scale);
+        break;
+      case "editorial-grid":
+        drawEditorialForeground(ctx, template, canvasWidth, canvasHeight, scale);
+        break;
+      case "thermal-receipt":
+        drawThermalReceiptForeground(ctx, template, scale);
+        break;
+      case "gingham-soft":
+        if (!hideTypography) {
+          drawGinghamFooterMat(ctx, template, scale);
+        }
+        break;
+    }
+  } else if (theme.kind === "overlay") {
+    const overlayUrl = resolveThemeOverlayUrl(
+      theme,
+      template.id,
+      customOverlayUrl
+    );
+    if (!overlayUrl) {
+      onOverlayStatusChange?.("idle");
+    } else {
+      const cached = overlayImageCache.get(overlayUrl);
+      if (cached?.status === "loaded") {
+        ctx.drawImage(cached.image, 0, 0, canvasWidth, canvasHeight);
+        onOverlayStatusChange?.("loaded");
+      } else if (cached?.status === "error") {
+        onOverlayStatusChange?.("error");
+      } else {
+        onOverlayStatusChange?.("loading");
+        void ensureOverlayImage(overlayUrl).then((img) => {
+          const nextStatus: OverlayLoadStatus = img ? "loaded" : "error";
+          onOverlayStatusChange?.(nextStatus);
+          onOverlayLoaded?.();
+        });
+      }
     }
   } else {
-    // 1x4 vertical strip footer: balanced stacked studio typography
-    const captionY = footerY + footerH * 0.44;
-    const dateY = footerY + footerH * 0.72;
+    onOverlayStatusChange?.("idle");
+  }
 
-    ctx.fillStyle = theme.textColor;
-    ctx.font = `600 ${Math.max(12, Math.round(40 * scale))}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(
-      displayCaption.toUpperCase(),
-      footerX + footerW / 2,
-      showDateStamp ? captionY : footerY + footerH * 0.55,
-      footerW
-    );
-
-    if (showDateStamp) {
-      ctx.fillStyle = theme.mutedTextColor;
-      ctx.font = `500 ${Math.max(10, Math.round(26 * scale))}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(dateString, footerX + footerW / 2, dateY);
+  // LAYER 4: Optional subtle film grain
+  if (filmGrain) {
+    const grainTile = getGrainTileCanvas();
+    if (grainTile) {
+      const pattern = ctx.createPattern(grainTile, "repeat");
+      if (pattern) {
+        ctx.save();
+        ctx.fillStyle = pattern;
+        ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+        ctx.restore();
+      }
     }
   }
-  ctx.restore();
 
+  // LAYER 5: Caption & date stamp
+  if (!hideTypography) {
+    drawFooterTypography(ctx, {
+      template,
+      themeId: theme.id,
+      textColor: theme.textColor,
+      mutedTextColor: theme.mutedTextColor,
+      borderColor: theme.borderColor,
+      caption,
+      timestamp,
+      showDateStamp,
+      hasGraphicMat: theme.id === "gingham-soft",
+      scale,
+    });
+  }
+
+  return canvas;
+}
+
+/**
+ * Async variant used for full-resolution export so any static or uploaded
+ * transparent PNG overlay is guaranteed to be decoded before rendering.
+ */
+export async function renderPhotostripAsync(
+  canvas: HTMLCanvasElement,
+  options: StripRenderOptions
+): Promise<HTMLCanvasElement> {
+  const themeId = options.frameTheme ?? options.frameColor ?? "warm-paper";
+  const theme = getFrameTheme(themeId);
+  const overlayUrl = resolveThemeOverlayUrl(
+    theme,
+    options.template.id,
+    options.customOverlayUrl
+  );
+
+  if (overlayUrl) {
+    await ensureOverlayImage(overlayUrl);
+  }
+
+  return renderPhotostrip(canvas, options);
+}
+
+/**
+ * Generates a transparent PNG design guide with exact slot bounds and footer
+ * safe zones outlined for Figma / Canva custom frame authoring.
+ */
+export function generateSlotGuideCanvas(
+  template: PhotoboothTemplate
+): HTMLCanvasElement {
+  const canvas = document.createElement("canvas");
+  canvas.width = template.dimensions.width;
+  canvas.height = template.dimensions.height;
+
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return canvas;
+
+  // Transparent background; draw crisp guide lines only
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  // Outer artboard boundary
+  ctx.save();
+  ctx.strokeStyle = "rgba(24, 24, 27, 0.5)";
+  ctx.lineWidth = 4;
+  ctx.strokeRect(2, 2, canvas.width - 4, canvas.height - 4);
+
+  // Header label
+  ctx.fillStyle = "#18181B";
+  ctx.font =
+    '700 26px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(
+    `JEPRETIN SLOT GUIDE · ${template.id.toUpperCase()} · ${canvas.width}×${canvas.height} PX`,
+    canvas.width / 2,
+    34
+  );
+
+  // Exact photo slot boxes
+  for (const slot of template.slots) {
+    const r = slot.radius ?? 6;
+    drawRoundedRectPath(ctx, slot.x, slot.y, slot.width, slot.height, r);
+    ctx.fillStyle = "rgba(217, 72, 38, 0.08)";
+    ctx.fill();
+
+    ctx.setLineDash([16, 10]);
+    ctx.strokeStyle = "#D94826";
+    ctx.lineWidth = 4;
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Slot coordinates & dimensions callout
+    ctx.fillStyle = "#D94826";
+    ctx.font =
+      '700 34px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
+    ctx.textAlign = "center";
+    ctx.fillText(
+      `SLOT ${String(slot.index + 1).padStart(2, "0")}`,
+      slot.x + slot.width / 2,
+      slot.y + slot.height / 2 - 24
+    );
+    ctx.fillStyle = "#18181B";
+    ctx.font =
+      '500 24px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
+    ctx.fillText(
+      `${slot.width}×${slot.height} @ (${slot.x}, ${slot.y})`,
+      slot.x + slot.width / 2,
+      slot.y + slot.height / 2 + 24
+    );
+  }
+
+  // Footer safe area
+  const { footer } = template;
+  ctx.setLineDash([14, 10]);
+  ctx.strokeStyle = "#18181B";
+  ctx.lineWidth = 3;
+  ctx.strokeRect(footer.x, footer.y, footer.width, footer.height);
+  ctx.setLineDash([]);
+
+  ctx.fillStyle = "#18181B";
+  ctx.font =
+    '600 24px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
+  ctx.textAlign = "center";
+  ctx.fillText(
+    `FOOTER SAFE ZONE · ${footer.width}×${footer.height} @ (${footer.x}, ${footer.y})`,
+    footer.x + footer.width / 2,
+    footer.y + footer.height / 2
+  );
+
+  ctx.restore();
   return canvas;
 }

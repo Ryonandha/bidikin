@@ -1,8 +1,8 @@
-import type { FilterId, FrameColorId, TemplateId } from "./types";
+import type { FilterId, FrameThemeId, TemplateId } from "./types";
 
 export interface ShareMetadata {
   templateId: TemplateId;
-  frameColor: FrameColorId;
+  frameTheme: FrameThemeId;
   filter: FilterId;
   capturedAt: string;
   width: number;
@@ -28,7 +28,9 @@ export interface ShareProvider {
 export interface ExportOptions {
   filename?: string;
   templateId?: TemplateId;
-  frameColor?: FrameColorId;
+  frameTheme?: FrameThemeId;
+  /** @deprecated Prefer frameTheme */
+  frameColor?: FrameThemeId;
   filter?: FilterId;
   download?: boolean;
   shareProvider?: ShareProvider;
@@ -42,6 +44,12 @@ export interface ExportResult {
   shareResult?: ShareResult;
 }
 
+function getLayoutFilenameSlug(templateId: TemplateId): string {
+  if (templateId === "strip-4") return "strip";
+  if (templateId === "grid-2x2") return "postcard";
+  return templateId;
+}
+
 export function buildDefaultFilename(
   templateId: TemplateId = "strip-4",
   date: Date = new Date()
@@ -53,9 +61,14 @@ export function buildDefaultFilename(
     "-",
     String(date.getHours()).padStart(2, "0"),
     String(date.getMinutes()).padStart(2, "0"),
-    String(date.getSeconds()).padStart(2, "0"),
   ].join("");
-  return `photostrip-${templateId}-${stamp}.png`;
+  const slug = getLayoutFilenameSlug(templateId);
+  return `jepretin-${slug}-${stamp}.png`;
+}
+
+export function buildSlotGuideFilename(templateId: TemplateId = "strip-4"): string {
+  const slug = getLayoutFilenameSlug(templateId);
+  return `jepretin-${slug}-slot-guide.png`;
 }
 
 export function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
@@ -135,7 +148,7 @@ export async function exportStrip(
   if (options.shareProvider) {
     shareResult = await options.shareProvider.upload(blob, {
       templateId: options.templateId ?? "strip-4",
-      frameColor: options.frameColor ?? "warm-paper",
+      frameTheme: options.frameTheme ?? options.frameColor ?? "warm-paper",
       filter: options.filter ?? "original",
       capturedAt: new Date().toISOString(),
       width: canvas.width,

@@ -1,11 +1,23 @@
 export type TemplateId = "strip-4" | "grid-2x2" | (string & {});
 
+export type FrameThemeKind = "solid" | "graphic" | "overlay";
+
 export type FrameColorId =
   | "warm-paper"
   | "classic-white"
   | "charcoal-black"
   | "sage"
   | "soft-butter";
+
+export type GraphicDesignId =
+  | "film-35mm"
+  | "editorial-grid"
+  | "thermal-receipt"
+  | "gingham-soft";
+
+export type OverlayThemeId = "custom-upload" | (string & {});
+
+export type FrameThemeId = FrameColorId | GraphicDesignId | OverlayThemeId;
 
 export type FilterId =
   | "original"
@@ -54,14 +66,21 @@ export interface PhotoboothTemplate {
 }
 
 export interface FrameTheme {
-  id: FrameColorId;
+  id: FrameThemeId;
+  kind: FrameThemeKind;
   label: string;
+  description?: string;
   background: string;
   textColor: string;
   mutedTextColor: string;
   borderColor: string;
   slotPlaceholderBg: string;
   swatchHex: string;
+  accentColor?: string;
+  slotMatColor?: string;
+  /** Built-in static overlay PNG paths under /frames/, mapped by template ID */
+  overlayByLayout?: Partial<Record<TemplateId, string>>;
+  defaultHideTypography?: boolean;
 }
 
 export interface FilterAdjustments {
@@ -93,14 +112,22 @@ export interface CapturedPhoto {
   capturedAt: number;
 }
 
+export type OverlayLoadStatus = "idle" | "loading" | "loaded" | "error";
+
 export interface StripRenderOptions {
   template: PhotoboothTemplate;
   photos: Array<CapturedPhoto | null>;
-  frameColor: FrameColorId;
+  frameTheme?: FrameThemeId;
+  /** @deprecated Prefer frameTheme */
+  frameColor?: FrameThemeId;
   filter: FilterId;
   filmGrain: boolean;
   caption: string;
   timestamp: Date;
   showDateStamp?: boolean;
+  hideTypography?: boolean;
+  customOverlayUrl?: string | null;
+  onOverlayLoaded?: () => void;
+  onOverlayStatusChange?: (status: OverlayLoadStatus) => void;
   scale?: number;
 }

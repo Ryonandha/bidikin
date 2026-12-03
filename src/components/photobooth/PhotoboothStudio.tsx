@@ -2,7 +2,9 @@
 
 import React, {
   useCallback,
+  useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -10,12 +12,13 @@ import { Aperture, Grid2x2, Rows4, Trash2 } from "lucide-react";
 import { CameraStage } from "./CameraStage";
 import { StripPreviewPanel } from "./StripPreviewPanel";
 import {
+  clearOverlayCache,
   DEFAULT_TEMPLATE_ID,
   getTemplate,
   listTemplates,
   type CapturedPhoto,
   type FilterId,
-  type FrameColorId,
+  type FrameThemeId,
   type TemplateId,
 } from "@/lib/photobooth";
 
@@ -30,14 +33,20 @@ export function PhotoboothStudio() {
   );
 
   const [templateId, setTemplateId] = useState<TemplateId>(DEFAULT_TEMPLATE_ID);
-  const [frameColor, setFrameColor] = useState<FrameColorId>("warm-paper");
+  const [frameTheme, setFrameTheme] = useState<FrameThemeId>("warm-paper");
   const [filterId, setFilterId] = useState<FilterId>("original");
   const [filmGrain, setFilmGrain] = useState<boolean>(true);
   const [caption, setCaption] = useState<string>("");
   const [showDateStamp, setShowDateStamp] = useState<boolean>(true);
+  const [hideOverlayText, setHideOverlayText] = useState<boolean>(false);
+  const [customOverlayUrl, setCustomOverlayUrl] = useState<string | null>(null);
+  const [customOverlayName, setCustomOverlayName] = useState<string | null>(
+    null
+  );
   const [isCapturing, setIsCapturing] = useState<boolean>(false);
   const [capturedTimestamp, setCapturedTimestamp] = useState<Date | null>(null);
 
+  const activeOverlayUrlRef = useRef<string | null>(null);
   const template = getTemplate(templateId);
 
   const [photos, setPhotos] = useState<Array<CapturedPhoto | null>>(() =>
@@ -48,6 +57,40 @@ export function PhotoboothStudio() {
     if (capturedTimestamp) return capturedTimestamp;
     return isClient ? new Date() : null;
   }, [capturedTimestamp, isClient]);
+
+  // Clean up any active custom overlay ObjectURL on unmount
+  useEffect(() => {
+    return () => {
+      if (activeOverlayUrlRef.current) {
+        clearOverlayCache(activeOverlayUrlRef.current);
+        URL.revokeObjectURL(activeOverlayUrlRef.current);
+        activeOverlayUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleUploadCustomOverlay = (file: File) => {
+    if (activeOverlayUrlRef.current) {
+      clearOverlayCache(activeOverlayUrlRef.current);
+      URL.revokeObjectURL(activeOverlayUrlRef.current);
+    }
+    const objectUrl = URL.createObjectURL(file);
+    activeOverlayUrlRef.current = objectUrl;
+    setCustomOverlayUrl(objectUrl);
+    setCustomOverlayName(file.name);
+    setFrameTheme("custom-upload");
+  };
+
+  const handleClearCustomOverlay = () => {
+    if (activeOverlayUrlRef.current) {
+      clearOverlayCache(activeOverlayUrlRef.current);
+      URL.revokeObjectURL(activeOverlayUrlRef.current);
+      activeOverlayUrlRef.current = null;
+    }
+    setCustomOverlayUrl(null);
+    setCustomOverlayName(null);
+    setFrameTheme((prev) => (prev === "custom-upload" ? "warm-paper" : prev));
+  };
 
   const handleTemplateChange = useCallback(
     (nextId: TemplateId) => {
@@ -96,10 +139,10 @@ export function PhotoboothStudio() {
             </div>
             <div>
               <h1 className="text-sm font-semibold tracking-tight text-[#18181B]">
-                Atelier Booth
+                Jepretin
               </h1>
               <p className="font-mono text-[10px] tracking-wider text-[#6B6B70] uppercase">
-                Analog Studio · Client-Side
+                ONLINE PHOTOBOOTH · CLIENT-SIDE
               </p>
             </div>
           </div>
@@ -169,8 +212,8 @@ export function PhotoboothStudio() {
           <StripPreviewPanel
             template={template}
             photos={photos}
-            frameColor={frameColor}
-            onFrameColorChange={setFrameColor}
+            frameTheme={frameTheme}
+            onFrameThemeChange={setFrameTheme}
             filterId={filterId}
             filmGrain={filmGrain}
             onFilmGrainChange={setFilmGrain}
@@ -178,6 +221,12 @@ export function PhotoboothStudio() {
             onCaptionChange={setCaption}
             showDateStamp={showDateStamp}
             onShowDateStampChange={setShowDateStamp}
+            hideOverlayText={hideOverlayText}
+            onHideOverlayTextChange={setHideOverlayText}
+            customOverlayUrl={customOverlayUrl}
+            customOverlayName={customOverlayName}
+            onUploadCustomOverlay={handleUploadCustomOverlay}
+            onClearCustomOverlay={handleClearCustomOverlay}
             sessionTimestamp={sessionTimestamp}
           />
         </div>

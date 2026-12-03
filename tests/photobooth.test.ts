@@ -9,16 +9,24 @@ import {
   computeCoverCrop,
   drawImageCover,
   formatStripTimestamp,
+  generateSlotGuideCanvas,
+  renderPhotostrip,
 } from "../src/lib/photobooth/canvas-engine";
 import {
   FRAME_THEME_LIST,
   getFrameTheme,
   getTemplate,
+  GRAPHIC_THEME_LIST,
+  listOverlayThemes,
   listTemplates,
+  registerFrameTheme,
   registerTemplate,
+  resolveThemeOverlayUrl,
+  SOLID_THEME_LIST,
 } from "../src/lib/photobooth/templates";
 import {
   buildDefaultFilename,
+  buildSlotGuideFilename,
   createNotConfiguredShareProvider,
   exportStrip,
   type ShareProvider,
@@ -163,12 +171,61 @@ test("templates define valid 1200x3600 strip-4 and 1800x2400 grid-2x2 layouts pl
   assert.ok(listTemplates().some((t) => t.id === "custom-event"));
 });
 
-test("frame themes include all 5 analog paper options with readable contrast", () => {
-  assert.equal(FRAME_THEME_LIST.length, 5);
+test("frame themes support solid colors, 4 built-in graphic designs, and layout-mapped overlays", () => {
+  assert.equal(SOLID_THEME_LIST.length, 5);
+  assert.ok(SOLID_THEME_LIST.every((t) => t.kind === "solid"));
+
+  assert.deepEqual(
+    GRAPHIC_THEME_LIST.map((t) => t.id),
+    ["film-35mm", "editorial-grid", "thermal-receipt", "gingham-soft"]
+  );
+  assert.ok(GRAPHIC_THEME_LIST.every((t) => t.kind === "graphic"));
+
+  assert.equal(FRAME_THEME_LIST.length, 9);
   assert.equal(getFrameTheme("charcoal-black").textColor, "#F7F6F2");
-  assert.equal(getFrameTheme("warm-paper").textColor, "#18181B");
-  assert.equal(getFrameTheme("sage").label, "Sage");
-  assert.equal(getFrameTheme("soft-butter").label, "Soft Butter");
+  assert.equal(getFrameTheme("film-35mm").accentColor, "#E89B3C");
+  assert.equal(getFrameTheme("gingham-soft").slotMatColor, "#FFFFFF");
+
+  registerFrameTheme({
+    id: "event-overlay-test",
+    kind: "overlay",
+    label: "Event Overlay",
+    background: "#FFFFFF",
+    textColor: "#18181B",
+    mutedTextColor: "#6B6860",
+    borderColor: "#E5E2DC",
+    slotPlaceholderBg: "#F4F4F5",
+    swatchHex: "#FFFFFF",
+    overlayByLayout: {
+      "strip-4": "/frames/event-strip.png",
+      "grid-2x2": "/frames/event-postcard.png",
+    },
+  });
+
+  const registered = getFrameTheme("event-overlay-test");
+  assert.equal(registered.kind, "overlay");
+  assert.ok(listOverlayThemes().some((t) => t.id === "event-overlay-test"));
+  assert.equal(
+    resolveThemeOverlayUrl(registered, "strip-4"),
+    "/frames/event-strip.png"
+  );
+  assert.equal(
+    resolveThemeOverlayUrl(registered, "grid-2x2"),
+    "/frames/event-postcard.png"
+  );
+  assert.equal(
+    resolveThemeOverlayUrl(
+      getFrameTheme("custom-upload"),
+      "strip-4",
+      "blob:custom-frame"
+    ),
+    "blob:custom-frame"
+  );
+});
+
+test("templates use JEPRETIN default caption across layouts", () => {
+  assert.equal(getTemplate("strip-4").defaultCaption, "JEPRETIN");
+  assert.equal(getTemplate("grid-2x2").defaultCaption, "JEPRETIN");
 });
 
 test("filter presets apply deterministic pixel transforms", () => {
@@ -199,12 +256,122 @@ test("filter presets apply deterministic pixel transforms", () => {
   assert.ok(soft.data[4] > 10);
 });
 
-test("export service builds filenames, supports ShareProvider extension, and exposes typed Phase 2 stub", async () => {
+test("renderPhotostrip renders graphic designs, honors hideTypography, and generates transparent slot guides", () => {
+  const origDocument = globalThis.document;
+  const textCalls: string[] = [];
+  const createMockCtx = () => ({
+    fillStyle: "",
+    strokeStyle: "",
+    lineWidth: 1,
+    font: "",
+    textAlign: "left",
+    textBaseline: "alphabetic",
+    globalAlpha: 1,
+    save: () => {},
+    restore: () => {},
+    beginPath: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    quadraticCurveTo: () => {},
+    closePath: () => {},
+    fillRect: () => {},
+    strokeRect: () => {},
+    clearRect: () => {},
+    fill: () => {},
+    stroke: () => {},
+    clip: () => {},
+    setLineDash: () => {},
+    drawImage: () => {},
+    createPattern: () => null,
+    createImageData: (w: number, h: number) => ({
+      width: w,
+      height: h,
+      data: new Uint8ClampedArray(w * h * 4),
+    }),
+    putImageData: () => {},
+    fillText: (txt: string) => {
+      textCalls.push(txt);
+    },
+  });
+
+  const makeMockCanvas = () =>
+    ({
+      width: 0,
+      height: 0,
+      getContext: () => createMockCtx(),
+    }) as unknown as HTMLCanvasElement;
+
+  globalThis.document = {
+    createElement: () => makeMockCanvas(),
+  } as unknown as Document;
+
+  try {
+    const strip4 = getTemplate("strip-4");
+    const grid2x2 = getTemplate("grid-2x2");
+
+    for (const tpl of [strip4, grid2x2]) {
+      for (const theme of GRAPHIC_THEME_LIST) {
+        textCalls.length = 0;
+        const target = makeMockCanvas();
+        renderPhotostrip(target, {
+          template: tpl,
+          photos: [null, null, null, null],
+          frameTheme: theme.id,
+          filter: "original",
+          filmGrain: false,
+          caption: "TOKYO NIGHT",
+          timestamp: new Date(2026, 11, 3, 12, 6),
+          showDateStamp: true,
+        });
+        assert.equal(target.width, tpl.dimensions.width);
+        assert.equal(target.height, tpl.dimensions.height);
+        assert.ok(textCalls.includes("TOKYO NIGHT"));
+      }
+    }
+
+    // Verify hideTypography suppresses footer caption/date stamp on overlays
+    textCalls.length = 0;
+    const overlayCanvas = makeMockCanvas();
+    renderPhotostrip(overlayCanvas, {
+      template: strip4,
+      photos: [null, null, null, null],
+      frameTheme: "custom-upload",
+      filter: "original",
+      filmGrain: false,
+      caption: "HIDDEN CAPTION",
+      timestamp: new Date(2026, 11, 3, 12, 6),
+      showDateStamp: true,
+      hideTypography: true,
+    });
+    assert.ok(!textCalls.includes("HIDDEN CAPTION"));
+
+    // Verify transparent slot guide dimensions and slot callouts
+    textCalls.length = 0;
+    const guide = generateSlotGuideCanvas(grid2x2);
+    assert.equal(guide.width, 1800);
+    assert.equal(guide.height, 2400);
+    assert.ok(textCalls.some((t) => t.includes("JEPRETIN SLOT GUIDE")));
+    assert.ok(textCalls.includes("SLOT 01"));
+    assert.ok(textCalls.includes("SLOT 04"));
+  } finally {
+    globalThis.document = origDocument;
+  }
+});
+
+test("export service builds jepretin filenames, supports ShareProvider extension, and exposes typed Phase 2 stub", async () => {
   const sampleDate = new Date(2026, 11, 3, 2, 49, 5);
   assert.equal(formatStripTimestamp(sampleDate), "2026.12.03 · 02:49");
   assert.equal(
+    buildDefaultFilename("strip-4", sampleDate),
+    "jepretin-strip-20261203-0249.png"
+  );
+  assert.equal(
     buildDefaultFilename("grid-2x2", sampleDate),
-    "photostrip-grid-2x2-20261203-024905.png"
+    "jepretin-postcard-20261203-0249.png"
+  );
+  assert.equal(
+    buildSlotGuideFilename("strip-4"),
+    "jepretin-strip-slot-guide.png"
   );
 
   const stubProvider = createNotConfiguredShareProvider();
@@ -212,7 +379,7 @@ test("export service builds filenames, supports ShareProvider extension, and exp
     () =>
       stubProvider.upload(new Blob(["png"], { type: "image/png" }), {
         templateId: "strip-4",
-        frameColor: "warm-paper",
+        frameTheme: "warm-paper",
         filter: "original",
         capturedAt: sampleDate.toISOString(),
         width: 1200,

@@ -1,24 +1,42 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
-import { Check, Download, Loader2, Sparkles } from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Check,
+  Download,
+  FileDown,
+  Loader2,
+  Sparkles,
+  Upload,
+  X,
+} from "lucide-react";
+import {
+  buildSlotGuideFilename,
+  downloadPNG,
+  ensureOverlayImage,
   exportStrip,
   formatStripTimestamp,
-  FRAME_THEME_LIST,
+  generateSlotGuideCanvas,
   getFrameTheme,
+  GRAPHIC_THEME_LIST,
+  listOverlayThemes,
   renderPhotostrip,
+  renderPhotostripAsync,
+  resolveThemeOverlayUrl,
+  SOLID_THEME_LIST,
   type CapturedPhoto,
   type FilterId,
-  type FrameColorId,
+  type FrameTheme,
+  type FrameThemeId,
+  type OverlayLoadStatus,
   type PhotoboothTemplate,
 } from "@/lib/photobooth";
 
 export interface StripPreviewPanelProps {
   template: PhotoboothTemplate;
   photos: Array<CapturedPhoto | null>;
-  frameColor: FrameColorId;
-  onFrameColorChange: (color: FrameColorId) => void;
+  frameTheme: FrameThemeId;
+  onFrameThemeChange: (themeId: FrameThemeId) => void;
   filterId: FilterId;
   filmGrain: boolean;
   onFilmGrainChange: (enabled: boolean) => void;
@@ -26,14 +44,56 @@ export interface StripPreviewPanelProps {
   onCaptionChange: (caption: string) => void;
   showDateStamp: boolean;
   onShowDateStampChange: (show: boolean) => void;
+  hideOverlayText: boolean;
+  onHideOverlayTextChange: (hide: boolean) => void;
+  customOverlayUrl: string | null;
+  customOverlayName: string | null;
+  onUploadCustomOverlay: (file: File) => void;
+  onClearCustomOverlay: () => void;
   sessionTimestamp: Date | null;
+}
+
+function DesignThumbnail({
+  template,
+  theme,
+}: {
+  template: PhotoboothTemplate;
+  theme: FrameTheme;
+}) {
+  const thumbRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = thumbRef.current;
+    if (!canvas) return;
+    renderPhotostrip(canvas, {
+      template,
+      photos: [null, null, null, null],
+      frameTheme: theme.id,
+      filter: "original",
+      filmGrain: false,
+      caption: "",
+      timestamp: new Date(2026, 11, 3, 12, 0),
+      showDateStamp: false,
+      scale: 0.14,
+    });
+  }, [template, theme.id]);
+
+  return (
+    <canvas
+      ref={thumbRef}
+      aria-hidden="true"
+      className={`shrink-0 rounded-[2px] border border-[#E5E2DC] ${
+        template.id === "grid-2x2" ? "h-12 w-9" : "h-14 w-[19px]"
+      }`}
+    />
+  );
 }
 
 export function StripPreviewPanel({
   template,
   photos,
-  frameColor,
-  onFrameColorChange,
+  frameTheme,
+  onFrameThemeChange,
   filterId,
   filmGrain,
   onFilmGrainChange,
@@ -41,18 +101,66 @@ export function StripPreviewPanel({
   onCaptionChange,
   showDateStamp,
   onShowDateStampChange,
+  hideOverlayText,
+  onHideOverlayTextChange,
+  customOverlayUrl,
+  customOverlayName,
+  onUploadCustomOverlay,
+  onClearCustomOverlay,
   sessionTimestamp,
 }: StripPreviewPanelProps) {
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const activeTheme = getFrameTheme(frameTheme);
+  const [frameTab, setFrameTab] = useState<"color" | "design">(
+    activeTheme.kind === "solid" ? "color" : "design"
+  );
   const [isExporting, setIsExporting] = useState(false);
   const [exportSuccess, setExportSuccess] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [loadedOverlay, setLoadedOverlay] = useState<{
+    url: string;
+    ok: boolean;
+  } | null>(null);
 
   const capturedCount = photos.filter(Boolean).length;
   const isComplete = capturedCount >= template.slotCount;
-  const activeTheme = getFrameTheme(frameColor);
+  const overlayThemes = useMemo(() => listOverlayThemes(), []);
 
-  // Render scaled crisp live preview whenever strip state changes
+  const activeOverlayUrl = resolveThemeOverlayUrl(
+    activeTheme,
+    template.id,
+    customOverlayUrl
+  );
+
+  const overlayStatus: OverlayLoadStatus = !activeOverlayUrl
+    ? "idle"
+    : loadedOverlay?.url !== activeOverlayUrl
+      ? "loading"
+      : loadedOverlay.ok
+        ? "loaded"
+        : "error";
+
+  // Preload & decode active PNG overlay asynchronously without synchronous setState
+  useEffect(() => {
+    if (!activeOverlayUrl) return;
+    let cancelled = false;
+
+    void ensureOverlayImage(activeOverlayUrl).then((img) => {
+      if (cancelled) return;
+      setLoadedOverlay({ url: activeOverlayUrl, ok: Boolean(img) });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeOverlayUrl]);
+
+  const effectiveHideTypography =
+    activeTheme.kind === "overlay" ? hideOverlayText : false;
+
+  // Render scaled crisp live preview whenever strip state or decoded overlay changes
   useEffect(() => {
     const canvas = previewCanvasRef.current;
     if (!canvas) return;
@@ -61,19 +169,24 @@ export function StripPreviewPanel({
     renderPhotostrip(canvas, {
       template,
       photos,
-      frameColor,
+      frameTheme,
       filter: filterId,
       filmGrain,
       caption,
       timestamp: sessionTimestamp ?? new Date(2026, 0, 1, 12, 0),
       showDateStamp,
+      hideTypography: effectiveHideTypography,
+      customOverlayUrl,
       scale: previewScale,
     });
   }, [
     caption,
+    customOverlayUrl,
+    effectiveHideTypography,
     filmGrain,
     filterId,
-    frameColor,
+    frameTheme,
+    loadedOverlay,
     photos,
     sessionTimestamp,
     showDateStamp,
@@ -88,21 +201,23 @@ export function StripPreviewPanel({
 
     try {
       const exportCanvas = document.createElement("canvas");
-      renderPhotostrip(exportCanvas, {
+      await renderPhotostripAsync(exportCanvas, {
         template,
         photos,
-        frameColor,
+        frameTheme,
         filter: filterId,
         filmGrain,
         caption,
         timestamp: sessionTimestamp ?? new Date(),
         showDateStamp,
+        hideTypography: effectiveHideTypography,
+        customOverlayUrl,
         scale: 1,
       });
 
       await exportStrip(exportCanvas, {
         templateId: template.id,
-        frameColor,
+        frameTheme,
         filter: filterId,
         download: true,
       });
@@ -118,7 +233,27 @@ export function StripPreviewPanel({
     }
   };
 
+  const handleDownloadSlotGuide = async () => {
+    try {
+      const guideCanvas = generateSlotGuideCanvas(template);
+      await downloadPNG(guideCanvas, buildSlotGuideFilename(template.id));
+    } catch (err) {
+      setExportError(
+        err instanceof Error ? err.message : "Unable to export slot guide."
+      );
+    }
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    onUploadCustomOverlay(file);
+    setFrameTab("design");
+    e.target.value = "";
+  };
+
   const isVerticalStrip = template.id === "strip-4";
+  const expectedDimText = `${template.dimensions.width}×${template.dimensions.height} PNG transparent`;
 
   return (
     <aside
@@ -163,37 +298,200 @@ export function StripPreviewPanel({
           {/* Customization & Export Controls */}
           <div className="flex flex-col justify-between gap-4">
             <div className="flex flex-col gap-4">
-              {/* Frame Paper Colors */}
+              {/* Frame Style Section: Color | Design Segmented Control */}
               <div>
-                <div className="mb-2 flex items-center justify-between">
-                  <span className="text-xs font-semibold tracking-wide text-[#18181B] uppercase">
-                    Paper Frame
-                  </span>
-                  <span className="text-xs text-[#6B6B70]">
-                    {activeTheme.label}
-                  </span>
+                <div className="mb-2.5 flex items-center justify-between gap-2">
+                  <div>
+                    <span className="text-xs font-semibold tracking-wide text-[#18181B] uppercase">
+                      Paper Frame
+                    </span>
+                    <p className="text-[11px] text-[#6B6B70]">
+                      {activeTheme.label}
+                    </p>
+                  </div>
+
+                  <div
+                    role="tablist"
+                    aria-label="Frame style mode"
+                    className="inline-flex rounded-lg border border-[#E5E2DC] bg-[#EFECE5] p-0.5"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={frameTab === "color"}
+                      onClick={() => setFrameTab("color")}
+                      className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                        frameTab === "color"
+                          ? "bg-white text-[#18181B] shadow-[0_1px_2px_rgba(24,24,27,0.06)]"
+                          : "text-[#6B6B70] hover:text-[#18181B]"
+                      }`}
+                    >
+                      Color
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={frameTab === "design"}
+                      onClick={() => setFrameTab("design")}
+                      className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                        frameTab === "design"
+                          ? "bg-white text-[#18181B] shadow-[0_1px_2px_rgba(24,24,27,0.06)]"
+                          : "text-[#6B6B70] hover:text-[#18181B]"
+                      }`}
+                    >
+                      Design
+                    </button>
+                  </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-2.5">
-                  {FRAME_THEME_LIST.map((theme) => {
-                    const selected = theme.id === frameColor;
-                    return (
-                      <button
-                        key={theme.id}
-                        type="button"
-                        onClick={() => onFrameColorChange(theme.id)}
-                        aria-label={`Frame color: ${theme.label}`}
-                        aria-pressed={selected}
-                        title={theme.label}
-                        className={`relative h-8 w-8 rounded-full border transition-transform ${
-                          selected
-                            ? "scale-105 border-[#18181B] ring-2 ring-[#18181B] ring-offset-2 ring-offset-[#FBFBF9]"
-                            : "border-[#CFCAC0] hover:scale-105"
-                        }`}
-                        style={{ backgroundColor: theme.swatchHex }}
+
+                {frameTab === "color" ? (
+                  <div className="flex flex-wrap items-center gap-2.5 pt-0.5">
+                    {SOLID_THEME_LIST.map((theme) => {
+                      const selected = theme.id === frameTheme;
+                      return (
+                        <button
+                          key={theme.id}
+                          type="button"
+                          onClick={() => onFrameThemeChange(theme.id)}
+                          aria-label={`Frame color: ${theme.label}`}
+                          aria-pressed={selected}
+                          title={theme.label}
+                          className={`relative h-8 w-8 rounded-full border transition-transform ${
+                            selected
+                              ? "scale-105 border-[#18181B] ring-2 ring-[#18181B] ring-offset-2 ring-offset-[#FBFBF9]"
+                              : "border-[#CFCAC0] hover:scale-105"
+                          }`}
+                          style={{ backgroundColor: theme.swatchHex }}
+                        />
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-2.5">
+                    {/* Built-in Graphic Designs Grid */}
+                    <div className="grid grid-cols-2 gap-2">
+                      {GRAPHIC_THEME_LIST.map((theme) => {
+                        const selected = theme.id === frameTheme;
+                        return (
+                          <button
+                            key={theme.id}
+                            type="button"
+                            onClick={() => onFrameThemeChange(theme.id)}
+                            aria-pressed={selected}
+                            className={`flex items-center gap-2 rounded-lg border p-2 text-left transition-colors ${
+                              selected
+                                ? "border-[#18181B] bg-white ring-1 ring-[#18181B]"
+                                : "border-[#E5E2DC] bg-white hover:bg-[#F3F1EB]"
+                            }`}
+                          >
+                            <DesignThumbnail
+                              template={template}
+                              theme={theme}
+                            />
+                            <div className="min-w-0">
+                              <div className="truncate text-xs font-semibold text-[#18181B]">
+                                {theme.label}
+                              </div>
+                              <div className="line-clamp-2 text-[10px] leading-tight text-[#6B6B70]">
+                                {theme.description}
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Registered Static Overlay Themes (if configured in public/frames/) */}
+                    {overlayThemes.length > 0 && (
+                      <div className="grid grid-cols-2 gap-2">
+                        {overlayThemes.map((theme) => {
+                          const selected = theme.id === frameTheme;
+                          return (
+                            <button
+                              key={theme.id}
+                              type="button"
+                              onClick={() => onFrameThemeChange(theme.id)}
+                              aria-pressed={selected}
+                              className={`flex items-center justify-between rounded-lg border px-2.5 py-2 text-left text-xs font-medium transition-colors ${
+                                selected
+                                  ? "border-[#18181B] bg-[#18181B] text-[#F7F6F2]"
+                                  : "border-[#E5E2DC] bg-white text-[#18181B] hover:bg-[#F3F1EB]"
+                              }`}
+                            >
+                              <span className="truncate">{theme.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Custom Transparent PNG Overlay Upload + Slot Guide */}
+                    <div className="rounded-lg border border-dashed border-[#D5D0C5] bg-white p-2.5">
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept="image/png"
+                        onChange={handleFileChange}
+                        className="sr-only"
+                        aria-label="Upload transparent PNG frame overlay"
                       />
-                    );
-                  })}
-                </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => fileInputRef.current?.click()}
+                          title={`Expected size: ${expectedDimText}`}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-[#E5E2DC] bg-[#F7F6F2] px-2.5 py-1.5 text-xs font-medium text-[#18181B] transition-colors hover:bg-[#EFECE5]"
+                        >
+                          <Upload className="h-3.5 w-3.5" />
+                          <span>Upload Frame (.PNG)</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => void handleDownloadSlotGuide()}
+                          title="Export transparent PNG slot box guide for Figma or Canva"
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-[#6B6B70] underline decoration-[#CFCAC0] underline-offset-2 transition-colors hover:text-[#18181B]"
+                        >
+                          <FileDown className="h-3 w-3" />
+                          <span>Download Slot Guide</span>
+                        </button>
+                      </div>
+
+                      <p className="mt-1.5 font-mono text-[10px] text-[#6B6B70]">
+                        {expectedDimText}
+                      </p>
+
+                      {customOverlayUrl && (
+                        <div className="mt-2 flex items-center justify-between gap-2 rounded-md border border-[#E5E2DC] bg-[#F7F6F2] px-2.5 py-1.5">
+                          <button
+                            type="button"
+                            onClick={() => onFrameThemeChange("custom-upload")}
+                            className="min-w-0 flex-1 truncate text-left text-[11px] font-medium text-[#18181B]"
+                          >
+                            {frameTheme === "custom-upload" ? "Active: " : ""}
+                            {customOverlayName ?? "custom-frame.png"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={onClearCustomOverlay}
+                            aria-label="Remove custom overlay"
+                            title="Remove custom overlay"
+                            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[#6B6B70] transition-colors hover:bg-[#E5E2DC] hover:text-[#18181B]"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      )}
+
+                      {overlayStatus === "error" && (
+                        <p className="mt-1.5 text-[11px] text-[#D94826]">
+                          Could not load overlay PNG. Falling back to base frame.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Caption Input */}
@@ -216,7 +514,8 @@ export function StripPreviewPanel({
                   value={caption}
                   onChange={(e) => onCaptionChange(e.target.value)}
                   placeholder={template.defaultCaption}
-                  className="w-full rounded-lg border border-[#E5E2DC] bg-white px-3 py-2 text-sm text-[#18181B] placeholder:text-[#A1A1AA] focus:border-[#18181B] focus:outline-none"
+                  disabled={effectiveHideTypography}
+                  className="w-full rounded-lg border border-[#E5E2DC] bg-white px-3 py-2 text-sm text-[#18181B] placeholder:text-[#A1A1AA] focus:border-[#18181B] focus:outline-none disabled:bg-[#F3F1EB] disabled:opacity-55"
                 />
               </div>
 
@@ -253,10 +552,35 @@ export function StripPreviewPanel({
                   <input
                     type="checkbox"
                     checked={showDateStamp}
+                    disabled={effectiveHideTypography}
                     onChange={(e) => onShowDateStampChange(e.target.checked)}
-                    className="h-4 w-4 accent-[#18181B]"
+                    className="h-4 w-4 accent-[#18181B] disabled:opacity-50"
                   />
                 </label>
+
+                {activeTheme.kind === "overlay" && (
+                  <>
+                    <div className="h-px bg-[#EFECE5]" />
+                    <label className="flex cursor-pointer items-center justify-between gap-3">
+                      <div className="flex flex-col">
+                        <span className="text-xs font-medium text-[#18181B]">
+                          Hide strip text
+                        </span>
+                        <span className="text-[10px] text-[#6B6B70]">
+                          Use when PNG overlay has baked-in text
+                        </span>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={hideOverlayText}
+                        onChange={(e) =>
+                          onHideOverlayTextChange(e.target.checked)
+                        }
+                        className="h-4 w-4 accent-[#18181B]"
+                      />
+                    </label>
+                  </>
+                )}
               </div>
             </div>
 
