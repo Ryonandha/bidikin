@@ -5,12 +5,15 @@ import {
   FILTER_PRESET_LIST,
 } from "../src/lib/photobooth/filters";
 import {
+  canAnimateStripGif,
   captureVideoFrame,
   computeCoverCrop,
   drawImageCover,
   formatStripTimestamp,
   generateSlotGuideCanvas,
+  getGifRenderBaseOptions,
   loadPhotoFromFile,
+  planStripGifSequence,
   renderPhotostrip,
 } from "../src/lib/photobooth/canvas-engine";
 import { encodeAnimatedGif } from "../src/lib/photobooth/gif-encoder";
@@ -47,7 +50,7 @@ import {
   DEFAULT_CAMERA_SETTINGS,
   sanitizeCameraSettings,
 } from "../src/lib/photobooth/settings-config";
-import type { GalleryItem } from "../src/lib/photobooth/types";
+import type { CapturedPhoto, GalleryItem } from "../src/lib/photobooth/types";
 import {
   createEmptyPhotoBuffer,
   getPhotosForTemplate,
@@ -833,6 +836,111 @@ test("camera settings defaults and sanitization handle Wave 2 fields and system 
   assert.equal(sanitized.voiceCountdown, true);
   assert.equal(sanitized.hapticFeedback, false);
 });
+
+test("canAnimateStripGif and planStripGifSequence support Live Motion, mixed slots, static fallback, and grain suppression", () => {
+  const makePhoto = (
+    idx: number,
+    motionFrames?: string[]
+  ): CapturedPhoto => ({
+    slotIndex: idx,
+    source: { width: 800, height: 600 } as HTMLCanvasElement,
+    thumbnailUrl: `data:image/jpeg;base64,thumb${idx}`,
+    width: 800,
+    height: 600,
+    mirrored: true,
+    flipped: idx === 1,
+    motionFrames,
+    capturedAt: 2000 + idx,
+  });
+
+  // Preserve motionFrames through swap and per-slot flip
+  let buffer = createEmptyPhotoBuffer();
+  buffer = setPhotoInBuffer(
+    buffer,
+    0,
+    makePhoto(0, ["m0-0", "m0-1", "m0-2", "m0-3", "m0-4", "m0-final"])
+  );
+  buffer = setPhotoInBuffer(
+    buffer,
+    1,
+    makePhoto(1, ["m1-0", "m1-1", "m1-2", "m1-3", "m1-4", "m1-final"])
+  );
+  buffer = togglePhotoFlipInBuffer(buffer, 0);
+  assert.equal(buffer[0]?.flipped, true);
+  assert.equal(buffer[0]?.motionFrames?.length, 6);
+
+  buffer = swapPhotosInBuffer(buffer, 0, 1);
+  assert.equal(buffer[0]?.motionFrames?.[0], "m1-0");
+  assert.equal(buffer[1]?.motionFrames?.[0], "m0-0");
+
+  // 1. Live Motion 4-strip with mixed slot (slot 2 uploaded static without motionFrames)
+  const strip4 = getTemplate("strip-4");
+  const livePhotos: Array<CapturedPhoto | null> = [
+    makePhoto(0, ["a0", "a1", "a2", "a3", "a4", "a5"]),
+    makePhoto(1, ["b0", "b1", "b2", "b3", "b4", "b5"]),
+    makePhoto(2),
+    makePhoto(3, ["d0", "d1", "d2", "d3", "d4", "d5"]),
+  ];
+
+  assert.equal(canAnimateStripGif(strip4, livePhotos), true);
+  const livePlan = planStripGifSequence(strip4, livePhotos);
+  assert.equal(livePlan.length, 6);
+  // Every slot stays filled on every Live Motion frame (zero empty placeholders)
+  for (const frame of livePlan) {
+    assert.equal(
+      frame.slots.every((s) => s.kind !== "empty"),
+      true
+    );
+    // Static uploaded slot 2 stays cleanly at final pose without flashing blank
+    assert.equal(frame.slots[2]?.kind, "final");
+  }
+  assert.equal(livePlan[0]?.delayCs, 16);
+  assert.equal(livePlan[livePlan.length - 1]?.delayCs, 90);
+  assert.equal(
+    livePlan[livePlan.length - 1]?.slots.every((s) => s.kind === "final"),
+    true
+  );
+
+  // 2. Polaroid: static upload cannot animate; webcam capture with motionFrames animates cleanly
+  const polaroid = getTemplate("polaroid");
+  const staticPolaroid = [makePhoto(0)];
+  assert.equal(canAnimateStripGif(polaroid, staticPolaroid), false);
+  assert.deepEqual(planStripGifSequence(polaroid, staticPolaroid), []);
+
+  const livePolaroid = [makePhoto(0, ["p0", "p1", "p2", "p3", "p4", "p5"])];
+  assert.equal(canAnimateStripGif(polaroid, livePolaroid), true);
+  const polaroidPlan = planStripGifSequence(polaroid, livePolaroid);
+  assert.equal(polaroidPlan.length, 6);
+  assert.equal(
+    polaroidPlan.every((step) => step.slots[0]?.kind !== "empty"),
+    true
+  );
+
+  // 3. Static multi-slot upload fallback starts with Slot 0 filled (no all-empty frame)
+  const staticStrip4 = [makePhoto(0), makePhoto(1), makePhoto(2), makePhoto(3)];
+  assert.equal(canAnimateStripGif(strip4, staticStrip4), true);
+  const staticPlan = planStripGifSequence(strip4, staticStrip4);
+  assert.equal(staticPlan.length, 4);
+  assert.equal(staticPlan[0]?.slots[0]?.kind, "final");
+  assert.equal(staticPlan[0]?.slots[1]?.kind, "empty");
+
+  // 4. GIF render options suppress filmGrain so quantization stays clean
+  const gifRenderOpts = getGifRenderBaseOptions(
+    {
+      template: strip4,
+      photos: livePhotos,
+      frameTheme: "warm-paper",
+      filter: "warm-analog",
+      filmGrain: true,
+      caption: "BIDIKIN",
+      timestamp: new Date("2026-12-03T12:00:00Z"),
+    },
+    0.34
+  );
+  assert.equal(gifRenderOpts.filmGrain, false);
+  assert.equal(gifRenderOpts.scale, 0.34);
+});
+
 
 
 

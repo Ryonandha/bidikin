@@ -28,6 +28,7 @@ import {
 import {
   buildAnimatedGifFilename,
   buildSlotGuideFilename,
+  canAnimateStripGif,
   canNativeShareFiles,
   downloadPNG,
   ensureOverlayImage,
@@ -91,6 +92,7 @@ export interface StripPreviewPanelProps {
   onStartNewSession: () => void;
   onOpenCandidModal: () => void;
   onAutoSaveStrip: (exportCanvas: HTMLCanvasElement) => Promise<void>;
+  onSaveStripGif?: (gifBlob: Blob) => Promise<void>;
   galleryToast: string | null;
   printRevealKey: number;
   sessionTimestamp: Date | null;
@@ -168,6 +170,7 @@ export function StripPreviewPanel({
   onStartNewSession,
   onOpenCandidModal,
   onAutoSaveStrip,
+  onSaveStripGif,
   galleryToast,
   printRevealKey,
   sessionTimestamp,
@@ -216,6 +219,11 @@ export function StripPreviewPanel({
   );
   const capturedCount = visiblePhotos.filter(Boolean).length;
   const isComplete = capturedCount >= template.slotCount;
+  const canAnimateGif = useMemo(
+    () => isComplete && canAnimateStripGif(template, visiblePhotos),
+    [isComplete, template, visiblePhotos]
+  );
+  const effectivePreviewMode = canAnimateGif ? previewMode : "foto";
   const overlayThemes = useMemo(() => listOverlayThemes(), []);
 
   const activeOverlayUrl = resolveThemeOverlayUrl(
@@ -251,7 +259,7 @@ export function StripPreviewPanel({
 
   // Render scaled crisp live preview in Foto mode
   useEffect(() => {
-    if (previewMode !== "foto") return;
+    if (effectivePreviewMode !== "foto") return;
     const canvas = previewCanvasRef.current;
     if (!canvas) return;
 
@@ -279,11 +287,11 @@ export function StripPreviewPanel({
     caption,
     customOverlayUrl,
     effectiveHideTypography,
+    effectivePreviewMode,
     filmGrain,
     filterId,
     frameTheme,
     loadedOverlay,
-    previewMode,
     sessionTimestamp,
     showDateStamp,
     template,
@@ -342,7 +350,7 @@ export function StripPreviewPanel({
 
   // Generate & revoke animated GIF preview URL when GIF preview tab is active
   useEffect(() => {
-    if (previewMode !== "gif") return;
+    if (effectivePreviewMode !== "gif" || !canAnimateGif) return;
     let cancelled = false;
     let createdUrl: string | null = null;
 
@@ -382,14 +390,15 @@ export function StripPreviewPanel({
       }
     };
   }, [
+    canAnimateGif,
     caption,
     customOverlayUrl,
     effectiveHideTypography,
+    effectivePreviewMode,
     filmGrain,
     filterId,
     frameTheme,
     loadedOverlay,
-    previewMode,
     sessionTimestamp,
     showDateStamp,
     template,
@@ -472,7 +481,7 @@ export function StripPreviewPanel({
   };
 
   const handleDownloadGif = async () => {
-    if (!isComplete || isExportingGif) return;
+    if (!isComplete || !canAnimateGif || isExportingGif) return;
 
     setIsExportingGif(true);
     setExportError(null);
@@ -491,6 +500,7 @@ export function StripPreviewPanel({
         customOverlayUrl,
       });
 
+      await onSaveStripGif?.(gifBlob);
       triggerBlobDownload(gifBlob, buildAnimatedGifFilename(template.id));
       setGifSuccess(true);
       window.setTimeout(() => setGifSuccess(false), 2200);
@@ -685,10 +695,10 @@ export function StripPreviewPanel({
                   <button
                     type="button"
                     role="tab"
-                    aria-selected={previewMode === "foto"}
+                    aria-selected={effectivePreviewMode === "foto"}
                     onClick={() => setPreviewMode("foto")}
                     className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
-                      previewMode === "foto"
+                      effectivePreviewMode === "foto"
                         ? "bg-[var(--studio-elevated)] text-[var(--studio-ink)] shadow-[0_1px_2px_rgba(0,0,0,0.08)]"
                         : "text-[var(--studio-muted)] hover:text-[var(--studio-ink)]"
                     }`}
@@ -698,10 +708,16 @@ export function StripPreviewPanel({
                   <button
                     type="button"
                     role="tab"
-                    aria-selected={previewMode === "gif"}
+                    disabled={!canAnimateGif}
+                    aria-selected={effectivePreviewMode === "gif"}
+                    title={
+                      canAnimateGif
+                        ? "Pratinjau animasi GIF"
+                        : "Live GIF untuk Polaroid butuh jepretan kamera"
+                    }
                     onClick={() => setPreviewMode("gif")}
-                    className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
-                      previewMode === "gif"
+                    className={`rounded-md px-3 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                      effectivePreviewMode === "gif"
                         ? "bg-[var(--studio-elevated)] text-[var(--studio-ink)] shadow-[0_1px_2px_rgba(0,0,0,0.08)]"
                         : "text-[var(--studio-muted)] hover:text-[var(--studio-ink)]"
                     }`}
@@ -714,7 +730,7 @@ export function StripPreviewPanel({
               {/* Paper Print Reveal Stage */}
               <div className="flex min-h-[340px] items-center justify-center overflow-hidden rounded-lg border border-[var(--studio-border)] bg-[var(--studio-well)] p-5">
                 <div key={printRevealKey} className="print-slide-reveal">
-                  {previewMode === "foto" ? (
+                  {effectivePreviewMode === "foto" ? (
                     <canvas
                       ref={previewCanvasRef}
                       aria-label="Bidikin live photostrip canvas preview"
@@ -808,7 +824,12 @@ export function StripPreviewPanel({
 
                   <button
                     type="button"
-                    disabled={!isComplete || isExportingGif}
+                    disabled={!isComplete || !canAnimateGif || isExportingGif}
+                    title={
+                      !isComplete || canAnimateGif
+                        ? "Unduh dan simpan Animated GIF ke Galeri"
+                        : "Live GIF butuh jepretan langsung dari kamera"
+                    }
                     onClick={() => void handleDownloadGif()}
                     className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-[var(--studio-border)] bg-[var(--studio-elevated)] px-3 py-2 text-xs font-medium text-[var(--studio-ink)] transition-colors hover:bg-[var(--studio-well)] disabled:cursor-not-allowed disabled:opacity-40"
                   >
@@ -858,11 +879,17 @@ export function StripPreviewPanel({
                   </button>
                 </div>
 
-                {!isComplete && (
+                {!isComplete ? (
                   <p className="text-center text-[11px] text-[var(--studio-muted)]">
                     Lengkapi {template.slotCount - capturedCount} slot tersisa
                     untuk mengaktifkan ekspor penuh.
                   </p>
+                ) : (
+                  !canAnimateGif && (
+                    <p className="text-center text-[11px] text-[var(--studio-muted)]">
+                      Live GIF butuh jepretan kamera (Polaroid dari galeri hanya statis).
+                    </p>
+                  )
                 )}
 
                 {exportError && (

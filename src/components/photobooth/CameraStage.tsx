@@ -23,8 +23,10 @@ import {
   BOOMERANG_BURST_INTERVAL_MS,
   BOOMERANG_FRAME_COUNT,
   cancelVoiceCountdown,
+  canvasToScaledJpegDataUrl,
   captureBoomerangSquareFrame,
   captureCandidDataUrl,
+  captureMotionFrameDataUrl,
   captureVideoFrame,
   FILTER_PRESET_LIST,
   getFilterPreset,
@@ -213,7 +215,8 @@ export function CameraStage({
   const runCountdownSteps = useCallback(
     async (
       isCancelled: () => boolean,
-      slotIdxForCandid: number | null
+      slotIdxForCandid: number | null,
+      collectedMotionFrames?: string[]
     ): Promise<boolean> => {
       const countdownDuration = settingsRef.current.countdownSeconds;
       for (let sec: number = countdownDuration; sec >= 1; sec--) {
@@ -227,18 +230,37 @@ export function CameraStage({
           speakCountdownNumber(sec);
         }
 
-        if (slotIdxForCandid !== null && (sec === 2 || sec === 1)) {
+        if (slotIdxForCandid !== null && sec === 2) {
           await waitMs(200);
           if (isCancelled()) return false;
           tryCaptureCandid(slotIdxForCandid, settingsRef.current.mirrorSelfie);
           await waitMs(800);
+        } else if (slotIdxForCandid !== null && sec === 1) {
+          const pushMotionSnap = () => {
+            if (!collectedMotionFrames || !videoRef.current) return;
+            const frameUrl = captureMotionFrameDataUrl(videoRef.current, {
+              mirrored: settingsRef.current.mirrorSelfie,
+            });
+            if (frameUrl) collectedMotionFrames.push(frameUrl);
+          };
+
+          // Silently capture 5 sequential pre-shutter motion frames (~220ms apart)
+          // alongside the second Behind-the-Scenes candid frame.
+          tryCaptureCandid(slotIdxForCandid, settingsRef.current.mirrorSelfie);
+          pushMotionSnap();
+          for (let step = 0; step < 4; step++) {
+            await waitMs(220);
+            if (isCancelled()) return false;
+            pushMotionSnap();
+          }
+          await waitMs(120);
         } else {
           await waitMs(1000);
         }
       }
       return !isCancelled();
     },
-    [tryCaptureCandid, waitMs]
+    [tryCaptureCandid, videoRef, waitMs]
   );
 
   const runBoomerangSequence = useCallback(async () => {
@@ -353,7 +375,12 @@ export function CameraStage({
           setActiveSlotIndex(slotIdx);
           setCapturePhase("counting");
 
-          const countdownOk = await runCountdownSteps(isCancelled, slotIdx);
+          const slotMotionFrames: string[] = [];
+          const countdownOk = await runCountdownSteps(
+            isCancelled,
+            slotIdx,
+            slotMotionFrames
+          );
           if (!countdownOk) return;
 
           const video = videoRef.current;
@@ -370,10 +397,22 @@ export function CameraStage({
             if (isCancelled()) return;
           }
 
-          const photo = captureVideoFrame(video, {
+          const capturedPhoto = captureVideoFrame(video, {
             slotIndex: slotIdx,
             mirrored: settingsRef.current.mirrorSelfie,
           });
+          const officialMotionFrameUrl = canvasToScaledJpegDataUrl(
+            capturedPhoto.source,
+            640,
+            0.84
+          );
+          const photo: CapturedPhoto =
+            slotMotionFrames.length > 0
+              ? {
+                  ...capturedPhoto,
+                  motionFrames: [...slotMotionFrames, officialMotionFrameUrl],
+                }
+              : capturedPhoto;
 
           setCountdownValue(null);
           setCapturePhase("flashing");

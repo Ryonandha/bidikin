@@ -174,19 +174,24 @@ export function captureVideoFrame(
   return buildCapturedPhotoFromCanvas(canvas, options.slotIndex, options.mirrored);
 }
 
-/**
- * Captures a lightweight candid frame during countdown (max width 960px)
- * so Behind-the-Scenes contact sheets stay fast and memory-friendly.
- */
-export function captureCandidDataUrl(
+function loadImageElement(src: string): Promise<HTMLImageElement> {
+  return new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error("Unable to decode image."));
+    el.src = src;
+  });
+}
+
+function captureVideoSnapshotDataUrl(
   video: HTMLVideoElement,
-  options: { mirrored: boolean }
+  options: { mirrored: boolean; maxWidth: number; quality: number }
 ): { dataUrl: string; width: number; height: number } | null {
   const srcW = video.videoWidth;
   const srcH = video.videoHeight;
   if (!srcW || !srcH) return null;
 
-  const scale = Math.min(1, 960 / srcW);
+  const scale = Math.min(1, options.maxWidth / srcW);
   const width = Math.max(1, Math.round(srcW * scale));
   const height = Math.max(1, Math.round(srcH * scale));
 
@@ -205,10 +210,64 @@ export function captureCandidDataUrl(
   ctx.restore();
 
   return {
-    dataUrl: canvas.toDataURL("image/jpeg", 0.84),
+    dataUrl: canvas.toDataURL("image/jpeg", options.quality),
     width,
     height,
   };
+}
+
+/**
+ * Captures a lightweight candid frame during countdown (max width 960px)
+ * so Behind-the-Scenes contact sheets stay fast and memory-friendly.
+ */
+export function captureCandidDataUrl(
+  video: HTMLVideoElement,
+  options: { mirrored: boolean }
+): { dataUrl: string; width: number; height: number } | null {
+  return captureVideoSnapshotDataUrl(video, {
+    mirrored: options.mirrored,
+    maxWidth: 960,
+    quality: 0.84,
+  });
+}
+
+/**
+ * Captures a lightweight Live Motion frame (max width 640px) before the shutter
+ * fires so Animated GIF previews stay smooth without high memory overhead.
+ */
+export function captureMotionFrameDataUrl(
+  video: HTMLVideoElement,
+  options: { mirrored: boolean }
+): string | null {
+  return (
+    captureVideoSnapshotDataUrl(video, {
+      mirrored: options.mirrored,
+      maxWidth: 640,
+      quality: 0.8,
+    })?.dataUrl ?? null
+  );
+}
+
+/**
+ * Downscales an existing photo canvas to a lightweight JPEG data URL (max width
+ * 640px) for storing the final shutter pose inside `motionFrames`.
+ */
+export function canvasToScaledJpegDataUrl(
+  sourceCanvas: HTMLCanvasElement,
+  maxWidth = 640,
+  quality = 0.84
+): string {
+  const scale = Math.min(1, maxWidth / Math.max(1, sourceCanvas.width));
+  const width = Math.max(1, Math.round(sourceCanvas.width * scale));
+  const height = Math.max(1, Math.round(sourceCanvas.height * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    ctx.drawImage(sourceCanvas, 0, 0, width, height);
+  }
+  return canvas.toDataURL("image/jpeg", quality);
 }
 
 /**
@@ -219,12 +278,7 @@ export async function loadPhotoFromDataUrl(
   slotIndex: number,
   mirrored = false
 ): Promise<CapturedPhoto> {
-  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-    const el = new Image();
-    el.onload = () => resolve(el);
-    el.onerror = () => reject(new Error("Unable to decode image."));
-    el.src = dataUrl;
-  });
+  const img = await loadImageElement(dataUrl);
 
   const natW = img.naturalWidth;
   const natH = img.naturalHeight;
@@ -1180,13 +1234,158 @@ export async function renderPhotostripAsync(
   return renderPhotostrip(canvas, options);
 }
 
+export type StripGifSlotSource =
+  | { kind: "empty" }
+  | { kind: "final"; slotIndex: number }
+  | { kind: "motion"; slotIndex: number; frameIndex: number; dataUrl: string };
+
+export interface StripGifFramePlan {
+  delayCs: number;
+  slots: StripGifSlotSource[];
+}
+
+export function getGifRenderBaseOptions(
+  options: StripRenderOptions,
+  scale: number
+): StripRenderOptions {
+  return {
+    ...options,
+    // Keep GIF frames grain-free so 256-color quantization favors skin tones
+    // and paper borders stay crisp without speckled compression noise.
+    filmGrain: false,
+    scale,
+  };
+}
+
 /**
- * Renders a sequential frame-reveal animated GIF of the complete photostrip
- * using the active frame design, filter, film grain, and caption.
+ * Determines whether the current strip/polaroid setup can produce an animated GIF.
+ * Single-slot Polaroid requires captured `motionFrames`; multi-slot layouts support
+ * Live Motion frames as well as static slot-reveal fallbacks for uploaded photos.
+ */
+export function canAnimateStripGif(
+  template: PhotoboothTemplate,
+  photos: Array<CapturedPhoto | null>
+): boolean {
+  const visible = photos.slice(0, template.slotCount);
+  const filledCount = visible.filter(Boolean).length;
+  if (filledCount === 0) return false;
+
+  const maxMotionCount = visible.reduce(
+    (max, p) => Math.max(max, p?.motionFrames?.length ?? 0),
+    0
+  );
+
+  if (template.slotCount === 1) {
+    return (visible[0]?.motionFrames?.length ?? 0) >= 2;
+  }
+
+  return maxMotionCount >= 2 || filledCount >= 2;
+}
+
+/**
+ * Pure planner producing frame-by-frame sources and delays for Animated GIF export.
+ * When `motionFrames` exist, all visible slots animate simultaneously and finish
+ * with a crisp hold on each slot's official pose.
+ */
+export function planStripGifSequence(
+  template: PhotoboothTemplate,
+  photos: Array<CapturedPhoto | null>
+): StripGifFramePlan[] {
+  if (!canAnimateStripGif(template, photos)) {
+    return [];
+  }
+
+  const slotCount = template.slotCount;
+  const visible = Array.from({ length: slotCount }, (_, idx) => photos[idx] ?? null);
+  const maxMotionCount = visible.reduce(
+    (max, p) => Math.max(max, p?.motionFrames?.length ?? 0),
+    0
+  );
+
+  if (maxMotionCount >= 2) {
+    const preStepCount = Math.max(1, maxMotionCount - 1);
+    const frames: StripGifFramePlan[] = [];
+
+    for (let step = 0; step < preStepCount; step++) {
+      const slots: StripGifSlotSource[] = visible.map((photo, slotIndex) => {
+        if (!photo) return { kind: "empty" };
+        const motion = photo.motionFrames;
+        if (!motion || motion.length < 2) {
+          return { kind: "final", slotIndex };
+        }
+        const frameIndex = Math.min(step, Math.max(0, motion.length - 2));
+        return {
+          kind: "motion",
+          slotIndex,
+          frameIndex,
+          dataUrl: motion[frameIndex],
+        };
+      });
+      frames.push({ delayCs: 16, slots });
+    }
+
+    frames.push({
+      delayCs: 90,
+      slots: visible.map((photo, slotIndex) =>
+        photo ? { kind: "final", slotIndex } : { kind: "empty" }
+      ),
+    });
+
+    return frames;
+  }
+
+  // Static upload fallback (multi-slot only): reveal starting immediately with
+  // the first filled slot so no empty placeholder frame is emitted.
+  const filledIndices = visible
+    .map((photo, idx) => (photo ? idx : -1))
+    .filter((idx) => idx >= 0);
+
+  return filledIndices.map((revealUpTo, stepIdx) => ({
+    delayCs: stepIdx === filledIndices.length - 1 ? 150 : 50,
+    slots: visible.map((photo, slotIndex) =>
+      photo && slotIndex <= revealUpTo
+        ? { kind: "final", slotIndex }
+        : { kind: "empty" }
+    ),
+  }));
+}
+
+async function decodeDataUrlToCanvas(
+  dataUrl: string
+): Promise<HTMLCanvasElement | null> {
+  try {
+    const img = await loadImageElement(dataUrl);
+    const w = img.naturalWidth || img.width;
+    const h = img.naturalHeight || img.height;
+    if (!w || !h) return null;
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, w, h);
+    return canvas;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Renders a Live Motion (or multi-slot sequential fallback) animated GIF of the
+ * complete photostrip using the active frame design, filter, and caption.
  */
 export async function generateAnimatedStripGifBlob(
   options: StripRenderOptions
 ): Promise<Blob> {
+  const plan = planStripGifSequence(options.template, options.photos);
+  if (plan.length === 0) {
+    throw new Error(
+      options.template.slotCount === 1
+        ? "Polaroid membutuhkan jepretan kamera untuk membuat Live GIF."
+        : "Minimal dua foto terisi dibutuhkan untuk membuat GIF animasi."
+    );
+  }
+
   const gifScale =
     options.template.id === "polaroid"
       ? 0.42
@@ -1195,9 +1394,8 @@ export async function generateAnimatedStripGifBlob(
         : 0.34;
   const frameCanvas = document.createElement("canvas");
   const gifFrames: GifFrameInput[] = [];
-  const totalSlots = options.template.slotCount;
 
-  // Ensure any overlay is preloaded once before frame renders
+  // Preload overlay once before rendering GIF frames
   const themeId = options.frameTheme ?? options.frameColor ?? "warm-paper";
   const overlayUrl = resolveThemeOverlayUrl(
     getFrameTheme(themeId),
@@ -1208,11 +1406,44 @@ export async function generateAnimatedStripGifBlob(
     await ensureOverlayImage(overlayUrl);
   }
 
-  const pushCanvasFrame = (partialPhotos: Array<CapturedPhoto | null>, delayCs: number) => {
+  // Decode all unique motion frame URLs once upfront
+  const uniqueUrls = new Set<string>();
+  for (const step of plan) {
+    for (const slot of step.slots) {
+      if (slot.kind === "motion") {
+        uniqueUrls.add(slot.dataUrl);
+      }
+    }
+  }
+  const decodedMotionCanvases = new Map<string, HTMLCanvasElement>();
+  if (uniqueUrls.size > 0) {
+    const entries = await Promise.all(
+      Array.from(uniqueUrls).map(async (url) => {
+        const canvas = await decodeDataUrlToCanvas(url);
+        return [url, canvas] as const;
+      })
+    );
+    for (const [url, canvas] of entries) {
+      if (canvas) decodedMotionCanvases.set(url, canvas);
+    }
+  }
+
+  const baseRenderOptions = getGifRenderBaseOptions(options, gifScale);
+
+  for (const step of plan) {
+    const stepPhotos: Array<CapturedPhoto | null> = step.slots.map((slot) => {
+      if (slot.kind === "empty") return null;
+      const basePhoto = options.photos[slot.slotIndex] ?? null;
+      if (!basePhoto) return null;
+      if (slot.kind === "final") return basePhoto;
+
+      const motionCanvas = decodedMotionCanvases.get(slot.dataUrl);
+      return motionCanvas ? { ...basePhoto, source: motionCanvas } : basePhoto;
+    });
+
     renderPhotostrip(frameCanvas, {
-      ...options,
-      photos: partialPhotos,
-      scale: gifScale,
+      ...baseRenderOptions,
+      photos: stepPhotos,
     });
 
     const ctx = frameCanvas.getContext("2d", { willReadFrequently: true });
@@ -1230,21 +1461,8 @@ export async function generateAnimatedStripGifBlob(
       width: frameCanvas.width,
       height: frameCanvas.height,
       rgba: imgData.data,
-      delayCs,
+      delayCs: step.delayCs,
     });
-  };
-
-  if (totalSlots === 1) {
-    // Polaroid developing reveal: blank instant frame -> exposed photo
-    pushCanvasFrame([null], 50);
-    pushCanvasFrame([options.photos[0] ?? null], 160);
-  } else {
-    for (let step = 0; step < totalSlots; step++) {
-      const partialPhotos = options.photos.map((photo, idx) =>
-        idx <= step ? photo : null
-      );
-      pushCanvasFrame(partialPhotos, step === totalSlots - 1 ? 150 : 55);
-    }
   }
 
   const gifBytes = encodeAnimatedGif(gifFrames, { loopCount: 0 });

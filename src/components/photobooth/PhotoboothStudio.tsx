@@ -56,6 +56,19 @@ import {
 
 const subscribeNoop = () => () => {};
 
+function toGalleryLayoutId(id: TemplateId): GalleryLayoutId {
+  switch (id) {
+    case "strip-3":
+      return "strip-3";
+    case "grid-2x2":
+      return "grid-2x2";
+    case "polaroid":
+      return "polaroid";
+    default:
+      return "strip-4";
+  }
+}
+
 export function PhotoboothStudio() {
   const templates = listTemplates();
   const isClient = useSyncExternalStore(
@@ -103,6 +116,8 @@ export function PhotoboothStudio() {
   const activeOverlayUrlRef = useRef<string | null>(null);
   const stripGalleryIdRef = useRef<string>("");
   const stripSavedOnceRef = useRef<boolean>(false);
+  const stripGifGalleryIdRef = useRef<string>("");
+  const stripGifSavedOnceRef = useRef<boolean>(false);
   const boomerangGalleryIdRef = useRef<string>("");
   const boomerangSavedOnceRef = useRef<boolean>(false);
   const toastTimerRef = useRef<number | null>(null);
@@ -231,6 +246,8 @@ export function PhotoboothStudio() {
     setTemplateId(nextId);
     setCaptureMode(nextId);
     setRetakeTargetSlot(null);
+    stripGifGalleryIdRef.current = "";
+    stripGifSavedOnceRef.current = false;
   }, []);
 
   const handlePhotoCaptured = useCallback(
@@ -266,6 +283,8 @@ export function PhotoboothStudio() {
     setCapturedTimestamp(new Date());
     stripGalleryIdRef.current = createGalleryItemId();
     stripSavedOnceRef.current = false;
+    stripGifGalleryIdRef.current = createGalleryItemId();
+    stripGifSavedOnceRef.current = false;
   }, [isCapturing]);
 
   const handleStartNewSessionFromStudio = useCallback(() => {
@@ -278,6 +297,8 @@ export function PhotoboothStudio() {
     setCapturedTimestamp(new Date());
     stripGalleryIdRef.current = createGalleryItemId();
     stripSavedOnceRef.current = false;
+    stripGifGalleryIdRef.current = createGalleryItemId();
+    stripGifSavedOnceRef.current = false;
     setStage("booth");
   }, []);
 
@@ -321,6 +342,8 @@ export function PhotoboothStudio() {
       setCapturedTimestamp(new Date());
       stripGalleryIdRef.current = createGalleryItemId();
       stripSavedOnceRef.current = false;
+      stripGifGalleryIdRef.current = createGalleryItemId();
+      stripGifSavedOnceRef.current = false;
 
       if (captureMode === "boomerang") {
         setCaptureMode(templateId);
@@ -345,9 +368,15 @@ export function PhotoboothStudio() {
         targetSlotIndex,
         candid.mirrored
       );
-      setPhotoBuffer((prev) =>
-        setPhotoInBuffer(prev, targetSlotIndex, converted)
-      );
+      setPhotoBuffer((prev) => {
+        const existingMotion = prev[targetSlotIndex]?.motionFrames;
+        const photoWithMotion = existingMotion
+          ? { ...converted, motionFrames: existingMotion }
+          : converted;
+        const next = setPhotoInBuffer(prev, targetSlotIndex, photoWithMotion);
+        photoBufferRef.current = next;
+        return next;
+      });
       setCapturedTimestamp(new Date());
       setCandidModalOpen(false);
     },
@@ -356,18 +385,7 @@ export function PhotoboothStudio() {
 
   const handleAutoSaveStripToGallery = useCallback(
     async (exportCanvas: HTMLCanvasElement) => {
-      const layoutId: GalleryLayoutId = (() => {
-        switch (template.id) {
-          case "strip-3":
-            return "strip-3";
-          case "grid-2x2":
-            return "grid-2x2";
-          case "polaroid":
-            return "polaroid";
-          default:
-            return "strip-4";
-        }
-      })();
+      const layoutId = toGalleryLayoutId(template.id);
 
       if (!stripGalleryIdRef.current) {
         stripGalleryIdRef.current = createGalleryItemId();
@@ -394,6 +412,43 @@ export function PhotoboothStudio() {
       if (!stripSavedOnceRef.current) {
         stripSavedOnceRef.current = true;
         showSavedToast("Tersimpan di Galeri");
+      }
+    },
+    [
+      caption,
+      frameTheme,
+      sessionTimestamp,
+      showSavedToast,
+      template.defaultCaption,
+      template.id,
+    ]
+  );
+
+  const handleSaveStripGifToGallery = useCallback(
+    async (gifBlob: Blob) => {
+      const layoutId = toGalleryLayoutId(template.id);
+      if (!stripGifGalleryIdRef.current) {
+        stripGifGalleryIdRef.current = createGalleryItemId();
+      }
+      const dataUrl = await blobToDataUrl(gifBlob);
+      const item: GalleryItem = {
+        id: stripGifGalleryIdRef.current,
+        createdAt: (sessionTimestamp ?? new Date()).toISOString(),
+        layoutId,
+        mimeType: "image/gif",
+        caption: caption.trim() || template.defaultCaption,
+        themeId: frameTheme,
+        dataUrl,
+        thumbnailDataUrl: dataUrl,
+      };
+
+      await saveGalleryItem(item);
+      const updated = await listGalleryItems();
+      setGalleryItems(updated);
+
+      if (!stripGifSavedOnceRef.current) {
+        stripGifSavedOnceRef.current = true;
+        showSavedToast("GIF tersimpan di Galeri");
       }
     },
     [
@@ -535,6 +590,7 @@ export function PhotoboothStudio() {
           onStartNewSession={handleStartNewSessionFromStudio}
           onOpenCandidModal={() => setCandidModalOpen(true)}
           onAutoSaveStrip={handleAutoSaveStripToGallery}
+          onSaveStripGif={handleSaveStripGifToGallery}
           galleryToast={galleryToast}
           printRevealKey={printRevealKey}
           sessionTimestamp={sessionTimestamp}

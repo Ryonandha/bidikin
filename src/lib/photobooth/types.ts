@@ -143,6 +143,7 @@ export interface CapturedPhoto {
   height: number;
   mirrored: boolean;
   flipped?: boolean;
+  motionFrames?: string[];
   capturedAt: number;
 }
 
